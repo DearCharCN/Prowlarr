@@ -1,0 +1,266 @@
+using System.Net;
+using System.Net.Http;
+using System.Threading.Tasks;
+using FluentAssertions;
+using Moq;
+using NUnit.Framework;
+using NzbDrone.Common.Http;
+using NzbDrone.Core.Indexers;
+using NzbDrone.Core.Indexers.Definitions;
+using NzbDrone.Core.IndexerSearch.Definitions;
+using NzbDrone.Core.Parser.Model;
+using NzbDrone.Core.Test.Framework;
+using NzbDrone.Core.ThingiProvider;
+
+namespace NzbDrone.Core.Test.IndexerTests.MTeamTpTests
+{
+    [TestFixture]
+    public class MTeamTpFixture : CoreTest<MTeamTp>
+    {
+        [SetUp]
+        public void Setup()
+        {
+            Subject.Definition = new IndexerDefinition
+            {
+                Name = "M-Team - TP",
+                Settings = new MTeamTpSettings
+                {
+                    ApiKey = "somekey",
+                    BaseUrl = "https://kp.m-team.cc/"
+                }
+            };
+        }
+
+        [Test]
+        public async Task should_parse_media_languages_and_audio_specs()
+        {
+            const string response = """
+                                    {
+                                      "message": "SUCCESS",
+                                      "data": {
+                                        "data": [
+                                          {
+                                            "id": "12345",
+                                            "name": "Movie 2026 2160p BluRay REMUX HEVC",
+                                            "smallDescr": "Test release",
+                                            "category": "421",
+                                            "numfiles": "1",
+                                            "size": "123456789",
+                                            "status": {
+                                              "createdDate": "2026-07-03 12:30:00",
+                                              "discount": "FREE",
+                                              "timesCompleted": "9",
+                                              "seeders": "7",
+                                              "leechers": "2"
+                                            },
+                                            "mediaInfo": {
+                                              "audio": [
+                                                {
+                                                  "language": "English",
+                                                  "codec": "TrueHD",
+                                                  "channels": "7.1"
+                                                },
+                                                {
+                                                  "lang": "Chinese",
+                                                  "format": "DDP",
+                                                  "channel": "5.1"
+                                                }
+                                              ],
+                                              "subtitles": [
+                                                {
+                                                  "language": "English"
+                                                },
+                                                {
+                                                  "language": "Chinese"
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                    """;
+
+            Mocker.GetMock<IIndexerHttpClient>()
+                .Setup(o => o.ExecuteProxiedAsync(It.Is<HttpRequest>(v => v.Method == HttpMethod.Post), Subject.Definition))
+                .Returns<HttpRequest, IndexerDefinition>((r, d) => Task.FromResult(new HttpResponse(r, new HttpHeader { { "Content-Type", "application/json" } }, new CookieCollection(), response)));
+
+            var releases = (await Subject.Fetch(new MovieSearchCriteria { Categories = new[] { 2000 } })).Releases;
+
+            releases.Should().HaveCount(1);
+            releases[0].Should().BeOfType<TorrentInfo>();
+
+            var torrentInfo = releases[0] as TorrentInfo;
+
+            torrentInfo.Languages.Should().BeEquivalentTo("English", "Chinese");
+            torrentInfo.Subs.Should().BeEquivalentTo("English", "Chinese");
+            torrentInfo.AudioInfo.Should().BeEquivalentTo(new[]
+            {
+                new ReleaseAudioInfo { Language = "English", Specification = "TrueHD 7.1" },
+                new ReleaseAudioInfo { Language = "Chinese", Specification = "DDP 5.1" }
+            });
+        }
+
+        [Test]
+        public async Task should_parse_mediainfo_track_sections()
+        {
+            const string response = """
+                                    {
+                                      "message": "SUCCESS",
+                                      "data": {
+                                        "data": [
+                                          {
+                                            "id": "12345",
+                                            "name": "Movie 2026 2160p BluRay REMUX HEVC",
+                                            "smallDescr": "Test release",
+                                            "category": "421",
+                                            "numfiles": "1",
+                                            "size": "123456789",
+                                            "status": {
+                                              "createdDate": "2026-07-03 12:30:00",
+                                              "discount": "FREE",
+                                              "timesCompleted": "9",
+                                              "seeders": "7",
+                                              "leechers": "2"
+                                            },
+                                            "mediainfo": "General\r\n\r\nAudio #1\r\nFormat                                   : MLP FBA\r\nCommercial name                          : Dolby TrueHD\r\nChannel(s)                               : 8 channels\r\nLanguage                                 : English\r\n\r\nAudio #2\r\nFormat                                   : E-AC-3\r\nCommercial name                          : Dolby Digital Plus\r\nChannel(s)                               : 6 channels\r\nLanguage                                 : Chinese\r\n\r\nText #1\r\nFormat                                   : PGS\r\nLanguage                                 : English\r\n\r\nText #2\r\nFormat                                   : PGS\r\nLanguage                                 : Chinese\r\n"
+                                          }
+                                        ]
+                                      }
+                                    }
+                                    """;
+
+            Mocker.GetMock<IIndexerHttpClient>()
+                .Setup(o => o.ExecuteProxiedAsync(It.Is<HttpRequest>(v => v.Method == HttpMethod.Post), Subject.Definition))
+                .Returns<HttpRequest, IndexerDefinition>((r, d) => Task.FromResult(new HttpResponse(r, new HttpHeader { { "Content-Type", "application/json" } }, new CookieCollection(), response)));
+
+            var releases = (await Subject.Fetch(new MovieSearchCriteria { Categories = new[] { 2000 } })).Releases;
+
+            releases.Should().HaveCount(1);
+            releases[0].Should().BeOfType<TorrentInfo>();
+
+            var torrentInfo = releases[0] as TorrentInfo;
+
+            torrentInfo.Languages.Should().BeEquivalentTo("English", "Chinese");
+            torrentInfo.Subs.Should().BeEquivalentTo("English", "Chinese");
+            torrentInfo.AudioInfo.Should().BeEquivalentTo(new[]
+            {
+                new ReleaseAudioInfo { Language = "English", Specification = "TrueHD 7.1" },
+                new ReleaseAudioInfo { Language = "Chinese", Specification = "DDP 5.1" }
+            });
+        }
+
+        [Test]
+        public async Task should_parse_bdinfo_audio_and_subtitle_tables()
+        {
+            const string response = """
+                                    {
+                                      "message": "SUCCESS",
+                                      "data": {
+                                        "data": [
+                                          {
+                                            "id": "12345",
+                                            "name": "Movie 2026 2160p BluRay REMUX HEVC",
+                                            "smallDescr": "Test release",
+                                            "category": "421",
+                                            "numfiles": "1",
+                                            "size": "123456789",
+                                            "status": {
+                                              "createdDate": "2026-07-03 12:30:00",
+                                              "discount": "FREE",
+                                              "timesCompleted": "9",
+                                              "seeders": "7",
+                                              "leechers": "2"
+                                            },
+                                            "mediainfo": "DISC INFO:\r\n\r\nAUDIO:\r\n\r\nCodec                           Language        Bitrate         Description     \r\n-----                           --------        -------         -----------     \r\nDTS-HD Master Audio             English         3686 kbps       5.1 / 48 kHz / 3686 kbps / 24-bit\r\nDolby Digital Audio             Chinese         640 kbps        5.1 / 48 kHz / 640 kbps\r\n\r\nSUBTITLES:\r\n\r\nCodec                           Language        Bitrate         Description     \r\n-----                           --------        -------         -----------     \r\nPresentation Graphics           English         31.226 kbps\r\nPresentation Graphics           Chinese         20.985 kbps      Simplified Chinese\r\n"
+                                          }
+                                        ]
+                                      }
+                                    }
+                                    """;
+
+            Mocker.GetMock<IIndexerHttpClient>()
+                .Setup(o => o.ExecuteProxiedAsync(It.Is<HttpRequest>(v => v.Method == HttpMethod.Post), Subject.Definition))
+                .Returns<HttpRequest, IndexerDefinition>((r, d) => Task.FromResult(new HttpResponse(r, new HttpHeader { { "Content-Type", "application/json" } }, new CookieCollection(), response)));
+
+            var releases = (await Subject.Fetch(new MovieSearchCriteria { Categories = new[] { 2000 } })).Releases;
+
+            releases.Should().HaveCount(1);
+            releases[0].Should().BeOfType<TorrentInfo>();
+
+            var torrentInfo = releases[0] as TorrentInfo;
+
+            torrentInfo.Languages.Should().BeEquivalentTo("English", "Chinese");
+            torrentInfo.Subs.Should().BeEquivalentTo("English", "Chinese");
+            torrentInfo.AudioInfo.Should().BeEquivalentTo(new[]
+            {
+                new ReleaseAudioInfo { Language = "English", Specification = "DTS-HD MA 5.1" },
+                new ReleaseAudioInfo { Language = "Chinese", Specification = "DD 5.1" }
+            });
+        }
+
+        [Test]
+        public async Task should_fetch_media_info_when_search_response_has_no_track_metadata()
+        {
+            const string response = """
+                                    {
+                                      "message": "SUCCESS",
+                                      "data": {
+                                        "data": [
+                                          {
+                                            "id": "12345",
+                                            "name": "Movie 2026 2160p BluRay REMUX HEVC",
+                                            "smallDescr": "Test release",
+                                            "category": "421",
+                                            "numfiles": "1",
+                                            "size": "123456789",
+                                            "status": {
+                                              "createdDate": "2026-07-03 12:30:00",
+                                              "discount": "FREE",
+                                              "timesCompleted": "9",
+                                              "seeders": "7",
+                                              "leechers": "2"
+                                            },
+                                            "audioCodec": "11",
+                                            "hasChineseSubtitle": true
+                                          }
+                                        ]
+                                      }
+                                    }
+                                    """;
+
+            const string mediaInfoResponse = """
+                                             {
+                                               "message": "SUCCESS",
+                                               "data": "General\r\n\r\nAudio #1\r\nFormat                                   : MLP FBA\r\nCommercial name                          : Dolby TrueHD\r\nChannel(s)                               : 8 channels\r\nLanguage                                 : English\r\n\r\nAudio #2\r\nFormat                                   : E-AC-3\r\nCommercial name                          : Dolby Digital Plus\r\nChannel(s)                               : 6 channels\r\nLanguage                                 : Chinese\r\n\r\nText #1\r\nFormat                                   : PGS\r\nLanguage                                 : English\r\n\r\nText #2\r\nFormat                                   : PGS\r\nLanguage                                 : Chinese\r\n"
+                                             }
+                                             """;
+
+            Mocker.GetMock<IIndexerHttpClient>()
+                .Setup(o => o.ExecuteProxiedAsync(It.Is<HttpRequest>(v => v.Method == HttpMethod.Post && v.Url.FullUri.Contains("/api/torrent/search")), Subject.Definition))
+                .Returns<HttpRequest, ProviderDefinition>((r, d) => Task.FromResult(new HttpResponse(r, new HttpHeader { { "Content-Type", "application/json" } }, new CookieCollection(), response)));
+
+            Mocker.GetMock<IIndexerHttpClient>()
+                .Setup(o => o.ExecuteProxied(It.Is<HttpRequest>(v => v.Method == HttpMethod.Post && v.Url.FullUri.Contains("/api/torrent/mediaInfo") && v.Url.FullUri.Contains("id=12345")), Subject.Definition))
+                .Returns<HttpRequest, ProviderDefinition>((r, d) => new HttpResponse(r, new HttpHeader { { "Content-Type", "application/json" } }, new CookieCollection(), mediaInfoResponse));
+
+            var releases = (await Subject.Fetch(new MovieSearchCriteria { Categories = new[] { 2000 } })).Releases;
+
+            releases.Should().HaveCount(1);
+            releases[0].Should().BeOfType<TorrentInfo>();
+
+            var torrentInfo = releases[0] as TorrentInfo;
+
+            torrentInfo.Languages.Should().BeEquivalentTo("English", "Chinese");
+            torrentInfo.Subs.Should().BeEquivalentTo("English", "Chinese");
+            torrentInfo.AudioInfo.Should().BeEquivalentTo(new[]
+            {
+                new ReleaseAudioInfo { Language = "English", Specification = "TrueHD 7.1" },
+                new ReleaseAudioInfo { Language = "Chinese", Specification = "DDP 5.1" }
+            });
+
+            Mocker.GetMock<IIndexerHttpClient>()
+                .Verify(o => o.ExecuteProxied(It.Is<HttpRequest>(v => v.Method == HttpMethod.Post && v.Url.FullUri.Contains("/api/torrent/mediaInfo") && v.Url.FullUri.Contains("id=12345")), Subject.Definition), Times.Once);
+        }
+    }
+}

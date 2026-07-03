@@ -34,6 +34,17 @@ $hoverScale: 1.05;
   margin-bottom: 5px;
 }
 
+.mediaRow {
+  overflow: hidden;
+  color: var(--disabledColor);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  & span {
+    margin-right: 8px;
+  }
+}
+
 .title {
   overflow: hidden;
   width: 85%;

@@ -111,6 +111,18 @@ export const defaultState = {
       isVisible: true
     },
     {
+      name: 'languages',
+      label: () => translate('Audio'),
+      isSortable: true,
+      isVisible: true
+    },
+    {
+      name: 'subs',
+      label: () => translate('Subtitles'),
+      isSortable: true,
+      isVisible: true
+    },
+    {
       name: 'indexerFlags',
       columnLabel: () => translate('IndexerFlags'),
       label: React.createElement(Icon, {
@@ -158,6 +170,14 @@ export const defaultState = {
 
         return firstCat.name;
       }
+    },
+
+    languages: function(item) {
+      return getAudioSummary(item);
+    },
+
+    subs: function(item) {
+      return getListSummary(item.subs);
     }
   },
 
@@ -277,6 +297,32 @@ export const setSearchDefault = createAction(SET_SEARCH_DEFAULT);
 // Helpers
 
 const fetchReleasesHelper = createFetchHandler(section, '/search');
+
+function getListSummary(values = []) {
+  return values.filter(Boolean).join(', ');
+}
+
+function getAudioSummary(item) {
+  const {
+    languages = [],
+    audioInfo = []
+  } = item;
+
+  if (audioInfo.length) {
+    return audioInfo
+      .map(({ language, specification }) => {
+        if (language && specification) {
+          return `${language}: ${specification}`;
+        }
+
+        return language || specification;
+      })
+      .filter(Boolean)
+      .join('; ');
+  }
+
+  return getListSummary(languages);
+}
 
 //
 // Action Handlers

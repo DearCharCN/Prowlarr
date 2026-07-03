@@ -24,6 +24,13 @@
   flex: 0 0 130px;
 }
 
+.languages,
+.subs {
+  composes: cell;
+
+  flex: 0 0 145px;
+}
+
 .age,
 .size,
 .files,
@@ -38,6 +45,12 @@
   composes: cell;
 
   flex: 0 0 50px;
+}
+
+.mediaText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .actions {

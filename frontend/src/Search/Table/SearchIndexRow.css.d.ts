@@ -14,11 +14,14 @@ interface CssExports {
   'indexer': string;
   'indexerFlags': string;
   'interactiveIcon': string;
+  'languages': string;
   'manualDownloadContent': string;
+  'mediaText': string;
   'peers': string;
   'protocol': string;
   'size': string;
   'sortTitle': string;
+  'subs': string;
 }
 export const cssExports: CssExports;
 export default cssExports;

@@ -34,6 +34,9 @@ namespace Prowlarr.Api.V1.Search
         public string InfoUrl { get; set; }
         public string PosterUrl { get; set; }
         public IEnumerable<string> IndexerFlags { get; set; }
+        public ICollection<string> Languages { get; set; }
+        public ICollection<string> Subs { get; set; }
+        public ICollection<ReleaseAudioInfo> AudioInfo { get; set; }
         public ICollection<IndexerCategory> Categories { get; set; }
 
         public string MagnetUrl { get; set; }
@@ -95,6 +98,9 @@ namespace Prowlarr.Api.V1.Search
                 InfoUrl = releaseInfo.InfoUrl,
                 PosterUrl = releaseInfo.PosterUrl,
                 Categories = releaseInfo.Categories,
+                Languages = releaseInfo.Languages,
+                Subs = releaseInfo.Subs,
+                AudioInfo = releaseInfo.AudioInfo,
 
                 //ReleaseWeight
                 MagnetUrl = torrentInfo.MagnetUrl,
@@ -137,6 +143,9 @@ namespace Prowlarr.Api.V1.Search
             model.DownloadProtocol = resource.Protocol;
             model.ImdbId = resource.ImdbId;
             model.PublishDate = resource.PublishDate.ToUniversalTime();
+            model.Languages = resource.Languages ?? new List<string>();
+            model.Subs = resource.Subs ?? new List<string>();
+            model.AudioInfo = resource.AudioInfo ?? new List<ReleaseAudioInfo>();
 
             return model;
         }

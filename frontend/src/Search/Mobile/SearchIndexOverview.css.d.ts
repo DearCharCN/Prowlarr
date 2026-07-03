@@ -11,6 +11,7 @@ interface CssExports {
   'infoRow': string;
   'interactiveIcon': string;
   'manualDownloadContent': string;
+  'mediaRow': string;
   'title': string;
   'titleRow': string;
 }

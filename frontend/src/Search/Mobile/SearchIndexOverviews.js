@@ -19,7 +19,7 @@ class SearchIndexOverviews extends Component {
     this.state = {
       width: 0,
       columnCount: 1,
-      rowHeight: 100,
+      rowHeight: 120,
       scrollRestored: false
     };
 
@@ -82,7 +82,7 @@ class SearchIndexOverviews extends Component {
   };
 
   calculateGrid = (width = this.state.width, isSmallScreen) => {
-    const rowHeight = 100;
+    const rowHeight = 120;
 
     this.setState({
       width,

@@ -15,6 +15,7 @@ import { IndexerCategory } from 'Indexer/Indexer';
 import OverrideMatchModal from 'Search/OverrideMatch/OverrideMatchModal';
 import createEnabledDownloadClientsSelector from 'Store/Selectors/createEnabledDownloadClientsSelector';
 import { SelectStateInputProps } from 'typings/props';
+import { ReleaseAudioInfo } from 'typings/Release';
 import formatDateTime from 'Utilities/Date/formatDateTime';
 import formatAge from 'Utilities/Number/formatAge';
 import formatBytes from 'Utilities/Number/formatBytes';
@@ -69,6 +70,30 @@ function getDownloadTooltip(
   return translate('AddToDownloadClient');
 }
 
+function formatList(values: string[] = []) {
+  return values.filter(Boolean).join(', ');
+}
+
+function formatAudioInfo(
+  languages: string[] = [],
+  audioInfo: ReleaseAudioInfo[] = []
+) {
+  if (audioInfo.length) {
+    return audioInfo
+      .map(({ language, specification }) => {
+        if (language && specification) {
+          return `${language}: ${specification}`;
+        }
+
+        return language || specification;
+      })
+      .filter(Boolean)
+      .join('; ');
+  }
+
+  return formatList(languages);
+}
+
 interface SearchIndexRowProps {
   guid: string;
   protocol: DownloadProtocol;
@@ -94,6 +119,9 @@ interface SearchIndexRowProps {
   tvdbId?: number;
   tvMazeId?: number;
   indexerFlags: string[];
+  languages: string[];
+  subs: string[];
+  audioInfo: ReleaseAudioInfo[];
   isGrabbing: boolean;
   isGrabbed: boolean;
   grabError?: string;
@@ -132,6 +160,9 @@ function SearchIndexRow(props: SearchIndexRowProps) {
     tvdbId,
     tvMazeId,
     indexerFlags = [],
+    languages = [],
+    subs = [],
+    audioInfo = [],
     isGrabbing = false,
     isGrabbed = false,
     grabError,
@@ -149,6 +180,8 @@ function SearchIndexRow(props: SearchIndexRowProps) {
   const { items: downloadClients } = useSelector(
     createEnabledDownloadClientsSelector(protocol)
   );
+  const audioSummary = formatAudioInfo(languages, audioInfo);
+  const subtitlesSummary = formatList(subs);
 
   const onGrabPressWrapper = useCallback(() => {
     onGrabPress({
@@ -272,6 +305,32 @@ function SearchIndexRow(props: SearchIndexRowProps) {
           return (
             <VirtualTableRowCell key={name} className={styles[name]}>
               <CategoryLabel categories={categories} />
+            </VirtualTableRowCell>
+          );
+        }
+
+        if (name === 'languages') {
+          return (
+            <VirtualTableRowCell
+              key={name}
+              className={styles[name]}
+              title={audioSummary}
+            >
+              <span className={styles.mediaText}>{audioSummary || '-'}</span>
+            </VirtualTableRowCell>
+          );
+        }
+
+        if (name === 'subs') {
+          return (
+            <VirtualTableRowCell
+              key={name}
+              className={styles[name]}
+              title={subtitlesSummary}
+            >
+              <span className={styles.mediaText}>
+                {subtitlesSummary || '-'}
+              </span>
             </VirtualTableRowCell>
           );
         }

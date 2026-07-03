@@ -15,6 +15,7 @@ import CategoryLabel from 'Search/Table/CategoryLabel';
 import Peers from 'Search/Table/Peers';
 import createEnabledDownloadClientsSelector from 'Store/Selectors/createEnabledDownloadClientsSelector';
 import dimensions from 'Styles/Variables/dimensions';
+import { ReleaseAudioInfo } from 'typings/Release';
 import formatDateTime from 'Utilities/Date/formatDateTime';
 import formatAge from 'Utilities/Number/formatAge';
 import formatBytes from 'Utilities/Number/formatBytes';
@@ -71,6 +72,30 @@ function getDownloadTooltip(
   return translate('AddToDownloadClient');
 }
 
+function formatList(values: string[] = []) {
+  return values.filter(Boolean).join(', ');
+}
+
+function formatAudioInfo(
+  languages: string[] = [],
+  audioInfo: ReleaseAudioInfo[] = []
+) {
+  if (audioInfo.length) {
+    return audioInfo
+      .map(({ language, specification }) => {
+        if (language && specification) {
+          return `${language}: ${specification}`;
+        }
+
+        return language || specification;
+      })
+      .filter(Boolean)
+      .join('; ');
+  }
+
+  return formatList(languages);
+}
+
 interface SearchIndexOverviewProps {
   guid: string;
   protocol: DownloadProtocol;
@@ -89,6 +114,9 @@ interface SearchIndexOverviewProps {
   seeders?: number;
   leechers?: number;
   indexerFlags: string[];
+  languages: string[];
+  subs: string[];
+  audioInfo: ReleaseAudioInfo[];
   isGrabbing: boolean;
   isGrabbed: boolean;
   grabError?: string;
@@ -118,6 +146,9 @@ function SearchIndexOverview(props: SearchIndexOverviewProps) {
     seeders,
     leechers,
     indexerFlags = [],
+    languages = [],
+    subs = [],
+    audioInfo = [],
     isGrabbing = false,
     isGrabbed = false,
     grabError,
@@ -133,6 +164,8 @@ function SearchIndexOverview(props: SearchIndexOverviewProps) {
   const { items: downloadClients } = useSelector(
     createEnabledDownloadClientsSelector(protocol)
   );
+  const audioSummary = formatAudioInfo(languages, audioInfo);
+  const subtitlesSummary = formatList(subs);
 
   const onGrabPressWrapper = useCallback(() => {
     onGrabPress({
@@ -243,6 +276,28 @@ function SearchIndexOverview(props: SearchIndexOverviewProps) {
                     })
                 : null}
             </div>
+
+            {audioSummary || subtitlesSummary ? (
+              <div
+                className={styles.mediaRow}
+                title={[
+                  audioSummary ? `${translate('Audio')}: ${audioSummary}` : '',
+                  subtitlesSummary
+                    ? `${translate('Subtitles')}: ${subtitlesSummary}`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' | ')}
+              >
+                {audioSummary ? (
+                  <span>{`${translate('Audio')}: ${audioSummary}`}</span>
+                ) : null}
+
+                {subtitlesSummary ? (
+                  <span>{`${translate('Subtitles')}: ${subtitlesSummary}`}</span>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </div>
       </div>

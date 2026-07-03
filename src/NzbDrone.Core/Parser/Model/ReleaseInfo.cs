@@ -14,6 +14,7 @@ namespace NzbDrone.Core.Parser.Model
             Categories = new List<IndexerCategory>();
             Languages = new List<string>();
             Subs = new List<string>();
+            AudioInfo = new List<ReleaseAudioInfo>();
         }
 
         public string Guid { get; set; }
@@ -57,6 +58,7 @@ namespace NzbDrone.Core.Parser.Model
         public ICollection<string> Genres { get; set; }
         public ICollection<string> Languages { get; set; }
         public ICollection<string> Subs { get; set; }
+        public ICollection<ReleaseAudioInfo> AudioInfo { get; set; }
         public ICollection<IndexerCategory> Categories { get; set; }
         public HashSet<IndexerFlag> IndexerFlags { get; set; }
 

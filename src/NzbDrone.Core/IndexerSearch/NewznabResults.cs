@@ -54,6 +54,26 @@ namespace NzbDrone.Core.IndexerSearch
             return new XElement(feedNamespace + "attr", new XAttribute("name", name), new XAttribute("value", value));
         }
 
+        private static string FormatAudioInfo(ReleaseAudioInfo audioInfo)
+        {
+            if (audioInfo == null)
+            {
+                return null;
+            }
+
+            if (string.IsNullOrWhiteSpace(audioInfo.Language))
+            {
+                return audioInfo.Specification;
+            }
+
+            if (string.IsNullOrWhiteSpace(audioInfo.Specification))
+            {
+                return audioInfo.Language;
+            }
+
+            return $"{audioInfo.Language}: {audioInfo.Specification}";
+        }
+
         public string ToXml(DownloadProtocol protocol, bool preferMagnetUrl = false)
         {
             // IMPORTANT: We can't use Uri.ToString(), because it generates URLs without URL encode (links with unicode
@@ -97,6 +117,10 @@ namespace NzbDrone.Core.IndexerSearch
                             r.IndexerFlags == null ? null : from f in r.IndexerFlags select GetNabElement("tag", f.Name, protocol),
                             r.Languages == null ? null : from c in r.Languages select GetNabElement("language", c, protocol),
                             r.Subs == null ? null : from c in r.Subs select GetNabElement("subs", c, protocol),
+                            r.AudioInfo == null ? null : from c in r.AudioInfo
+                                                       let audioInfo = FormatAudioInfo(c)
+                                                       where audioInfo != null
+                                                       select GetNabElement("audio", audioInfo, protocol),
                             r.Genres == null ? null : GetNabElement("genre", string.Join(", ", r.Genres), protocol),
                             r.TvRageId == 0 ? null : GetNabElement("rageid", r.TvRageId, protocol),
                             r.TvdbId == 0 ? null : GetNabElement("tvdbid", r.TvdbId, protocol),

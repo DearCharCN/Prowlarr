@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Net;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -20,6 +21,7 @@ using NzbDrone.Core.Indexers.Settings;
 using NzbDrone.Core.IndexerSearch.Definitions;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Parser.Model;
+using NzbDrone.Core.ThingiProvider;
 using NzbDrone.Core.Validation;
 
 namespace NzbDrone.Core.Indexers.Definitions;
@@ -55,7 +57,7 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>
 
     public override IParseIndexerResponse GetParser()
     {
-        return new MTeamTpParser(Settings, Capabilities.Categories, BuildApiUrl(Settings));
+        return new MTeamTpParser(Definition, Settings, Capabilities.Categories, BuildApiUrl(Settings), _httpClient, _logger);
     }
 
     public override async Task<IndexerDownloadResponse> Download(Uri link)
@@ -303,15 +305,22 @@ public class MTeamTpRequestGenerator : IIndexerRequestGenerator
 
 public class MTeamTpParser : IParseIndexerResponse
 {
+    private readonly ProviderDefinition _definition;
     private readonly MTeamTpSettings _settings;
     private readonly IndexerCapabilitiesCategories _categories;
     private readonly string _apiUrl;
+    private readonly IIndexerHttpClient _httpClient;
+    private readonly Logger _logger;
+    private bool _skipMediaInfoRequests;
 
-    public MTeamTpParser(MTeamTpSettings settings, IndexerCapabilitiesCategories categories, string apiUrl)
+    public MTeamTpParser(ProviderDefinition definition, MTeamTpSettings settings, IndexerCapabilitiesCategories categories, string apiUrl, IIndexerHttpClient httpClient, Logger logger)
     {
+        _definition = definition;
         _settings = settings;
         _categories = categories;
         _apiUrl = apiUrl;
+        _httpClient = httpClient;
+        _logger = logger;
     }
 
     public IList<ReleaseInfo> ParseResponse(IndexerResponse indexerResponse)
@@ -351,6 +360,15 @@ public class MTeamTpParser : IParseIndexerResponse
         {
             var torrentId = int.Parse(torrent.Id);
             var infoUrl = $"{_settings.BaseUrl.TrimEnd('/')}/detail/{torrentId}";
+            var audioInfo = ParseAudioInfo(torrent);
+            var subtitleLanguages = ParseSubtitleLanguages(torrent);
+
+            if (audioInfo.Empty() && subtitleLanguages.Empty() && torrent.MediaInfo.IsNullOrWhiteSpace())
+            {
+                torrent.MediaInfo = FetchMediaInfo(torrentId);
+                audioInfo = ParseAudioInfo(torrent);
+                subtitleLanguages = ParseSubtitleLanguages(torrent);
+            }
 
             var release = new TorrentInfo
             {
@@ -381,7 +399,14 @@ public class MTeamTpParser : IParseIndexerResponse
                     _ => 1
                 },
                 MinimumRatio = 1,
-                MinimumSeedTime = 172800 // 2 days
+                MinimumSeedTime = 172800, // 2 days
+                Languages = audioInfo
+                    .Select(x => x.Language)
+                    .Where(x => x.IsNotNullOrWhiteSpace())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList(),
+                Subs = subtitleLanguages,
+                AudioInfo = audioInfo
             };
 
             if (torrent.Status?.CreatedDate != null &&
@@ -407,11 +432,749 @@ public class MTeamTpParser : IParseIndexerResponse
         return url.FullUri;
     }
 
+    private string FetchMediaInfo(int torrentId)
+    {
+        if (_skipMediaInfoRequests)
+        {
+            return null;
+        }
+
+        var request = new HttpRequestBuilder(_apiUrl)
+            .Resource("/api/torrent/mediaInfo")
+            .AddQueryParam("id", torrentId)
+            .SetHeader("x-api-key", _settings.ApiKey)
+            .Accept(HttpAccept.Json)
+            .Post()
+            .Build();
+
+        request.Headers.UserAgent = MTeamTp.UserAgent;
+
+        var mediaInfoIndexerRequest = new IndexerRequest(request);
+
+        try
+        {
+            var mediaInfoResponse = new IndexerResponse(mediaInfoIndexerRequest, _httpClient.ExecuteProxied(mediaInfoIndexerRequest.HttpRequest, _definition));
+
+            if (mediaInfoResponse.HttpResponse.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                _skipMediaInfoRequests = true;
+                _logger.Warn("M-Team mediaInfo request was rate limited; skipping mediaInfo enrichment for the remaining results in this response.");
+                return null;
+            }
+
+            if (mediaInfoResponse.HttpResponse.HasHttpError)
+            {
+                _logger.Debug("M-Team mediaInfo request for torrent {0} failed with status {1}", torrentId, mediaInfoResponse.HttpResponse.StatusCode);
+                return null;
+            }
+
+            if (mediaInfoResponse.HttpResponse.Headers.ContentType?.Contains(HttpAccept.Json.Value) != true)
+            {
+                _logger.Debug("M-Team mediaInfo request for torrent {0} returned unexpected content type {1}", torrentId, mediaInfoResponse.HttpResponse.Headers.ContentType);
+                return null;
+            }
+
+            if (!STJson.TryDeserialize<MTeamTpApiMediaInfoResponse>(mediaInfoResponse.Content, out var jsonResponse))
+            {
+                _logger.Debug("M-Team mediaInfo request for torrent {0} returned invalid JSON", torrentId);
+                return null;
+            }
+
+            if (jsonResponse?.Message.IsNotNullOrWhiteSpace() == true &&
+                jsonResponse.Message.ToUpperInvariant() != "SUCCESS")
+            {
+                _logger.Debug("M-Team mediaInfo request for torrent {0} failed with API message: {1}", torrentId, jsonResponse.Message);
+                return null;
+            }
+
+            return jsonResponse?.Data;
+        }
+        catch (HttpException ex)
+        {
+            if (ex.Response?.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                _skipMediaInfoRequests = true;
+                _logger.Warn("M-Team mediaInfo request was rate limited; skipping mediaInfo enrichment for the remaining results in this response.");
+                return null;
+            }
+
+            _logger.Debug(ex, "M-Team mediaInfo request for torrent {0} failed", torrentId);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug(ex, "M-Team mediaInfo request for torrent {0} failed", torrentId);
+            return null;
+        }
+    }
+
     private static string CleanTitle(string title)
     {
         title = Regex.Replace(title, @"\s+", " ", RegexOptions.Compiled);
 
         return title.Trim();
+    }
+
+    private static List<ReleaseAudioInfo> ParseAudioInfo(MTeamTpApiTorrent torrent)
+    {
+        var audioInfo = new List<ReleaseAudioInfo>();
+
+        AddMediaInfoAudio(audioInfo, torrent.MediaInfo);
+
+        foreach (var property in FindMediaProperties(torrent.AdditionalProperties, IsAudioProperty))
+        {
+            AddAudioInfo(audioInfo, property.Value, property.Key);
+        }
+
+        return audioInfo
+            .Where(x => x.Language.IsNotNullOrWhiteSpace() || x.Specification.IsNotNullOrWhiteSpace())
+            .GroupBy(x => $"{x.Language?.Trim()}|{x.Specification?.Trim()}", StringComparer.OrdinalIgnoreCase)
+            .Select(x => new ReleaseAudioInfo
+            {
+                Language = x.First().Language?.Trim(),
+                Specification = x.First().Specification?.Trim()
+            })
+            .ToList();
+    }
+
+    private static List<string> ParseSubtitleLanguages(MTeamTpApiTorrent torrent)
+    {
+        var subtitleLanguages = new List<string>();
+
+        AddMediaInfoSubtitles(subtitleLanguages, torrent.MediaInfo);
+
+        foreach (var property in FindMediaProperties(torrent.AdditionalProperties, IsSubtitleProperty))
+        {
+            AddSubtitleLanguages(subtitleLanguages, property.Value);
+        }
+
+        return subtitleLanguages;
+    }
+
+    private static void AddMediaInfoAudio(ICollection<ReleaseAudioInfo> audioInfo, string mediaInfo)
+    {
+        if (mediaInfo.IsNullOrWhiteSpace())
+        {
+            return;
+        }
+
+        foreach (var columns in GetBdInfoRows(mediaInfo, "AUDIO"))
+        {
+            if (columns.Count < 3)
+            {
+                continue;
+            }
+
+            var codec = columns[0];
+            var language = NormalizeMediaLanguage(columns[1]);
+            var description = columns.Count > 3 ? columns.Skip(3).Join(" ") : null;
+
+            AddAudioInfo(audioInfo, new ReleaseAudioInfo
+            {
+                Language = language,
+                Specification = FormatAudioSpecification(codec, description)
+            });
+        }
+
+        foreach (var section in GetMediaInfoSections(mediaInfo, "Audio"))
+        {
+            var properties = section;
+            var language = GetFirstValue(properties, "Language");
+            var codec = GetFirstValue(properties, "Commercial name", "Format", "Codec ID");
+            var channels = GetFirstValue(properties, "Channel(s)", "Channel layout");
+
+            AddAudioInfo(audioInfo, new ReleaseAudioInfo
+            {
+                Language = NormalizeMediaLanguage(language),
+                Specification = FormatAudioSpecification(codec, channels)
+            });
+        }
+    }
+
+    private static void AddMediaInfoSubtitles(ICollection<string> subtitleLanguages, string mediaInfo)
+    {
+        if (mediaInfo.IsNullOrWhiteSpace())
+        {
+            return;
+        }
+
+        foreach (var columns in GetBdInfoRows(mediaInfo, "SUBTITLES"))
+        {
+            if (columns.Count >= 2)
+            {
+                AddDistinct(subtitleLanguages, NormalizeMediaLanguage(columns[1]));
+            }
+        }
+
+        foreach (var section in GetMediaInfoSections(mediaInfo, "Text"))
+        {
+            var properties = section;
+            AddDistinct(subtitleLanguages, NormalizeMediaLanguage(GetFirstValue(properties, "Language")));
+        }
+    }
+
+    private static IEnumerable<IReadOnlyList<string>> GetBdInfoRows(string mediaInfo, string sectionName)
+    {
+        var inSection = false;
+
+        foreach (var rawLine in Regex.Split(mediaInfo, @"\r?\n"))
+        {
+            var line = rawLine.Trim();
+
+            if (line.Equals($"{sectionName}:", StringComparison.OrdinalIgnoreCase))
+            {
+                inSection = true;
+                continue;
+            }
+
+            if (!inSection)
+            {
+                continue;
+            }
+
+            if (line.IsNullOrWhiteSpace())
+            {
+                continue;
+            }
+
+            if (Regex.IsMatch(line, @"^[A-Z][A-Z ]+:$", RegexOptions.Compiled))
+            {
+                yield break;
+            }
+
+            if (line.StartsWith("Codec", StringComparison.OrdinalIgnoreCase) ||
+                line.StartsWith("---", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var columns = Regex.Split(line, @"\s{2,}")
+                .Select(x => x.Trim())
+                .Where(x => x.IsNotNullOrWhiteSpace())
+                .ToList();
+
+            if (columns.Count > 0)
+            {
+                yield return columns;
+            }
+        }
+    }
+
+    private static IEnumerable<IReadOnlyDictionary<string, string>> GetMediaInfoSections(string mediaInfo, string sectionName)
+    {
+        var sectionLines = new List<string>();
+        var inSection = false;
+
+        foreach (var rawLine in Regex.Split(mediaInfo, @"\r?\n"))
+        {
+            var line = rawLine.TrimEnd();
+
+            if (IsMediaInfoSectionHeader(line, sectionName))
+            {
+                if (inSection && sectionLines.Any())
+                {
+                    yield return GetMediaInfoProperties(sectionLines);
+                    sectionLines.Clear();
+                }
+
+                inSection = true;
+                continue;
+            }
+
+            if (inSection && IsMediaInfoSectionHeader(line))
+            {
+                if (sectionLines.Any())
+                {
+                    yield return GetMediaInfoProperties(sectionLines);
+                    sectionLines.Clear();
+                }
+
+                inSection = false;
+                continue;
+            }
+
+            if (inSection)
+            {
+                sectionLines.Add(line);
+            }
+        }
+
+        if (inSection && sectionLines.Any())
+        {
+            yield return GetMediaInfoProperties(sectionLines);
+        }
+    }
+
+    private static bool IsMediaInfoSectionHeader(string line, string sectionName = null)
+    {
+        var match = Regex.Match(line.Trim(), @"^(?<name>General|Video|Audio|Text|Menu)(?:\s+#\d+)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        if (!match.Success)
+        {
+            return false;
+        }
+
+        return sectionName == null || match.Groups["name"].Value.Equals(sectionName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static IReadOnlyDictionary<string, string> GetMediaInfoProperties(IEnumerable<string> lines)
+    {
+        var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var line in lines)
+        {
+            var match = Regex.Match(line, @"^(?<key>[^:]{1,80})\s+:\s*(?<value>.*)$", RegexOptions.Compiled);
+
+            if (!match.Success)
+            {
+                continue;
+            }
+
+            var key = match.Groups["key"].Value.Trim();
+            var value = match.Groups["value"].Value.Trim();
+
+            if (key.IsNotNullOrWhiteSpace() && value.IsNotNullOrWhiteSpace() && !properties.ContainsKey(key))
+            {
+                properties.Add(key, value);
+            }
+        }
+
+        return properties;
+    }
+
+    private static string GetFirstValue(IReadOnlyDictionary<string, string> properties, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            if (properties.TryGetValue(key, out var value) && value.IsNotNullOrWhiteSpace())
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    private static string FormatAudioSpecification(string codec, string channelSource)
+    {
+        return JoinMediaParts(NormalizeAudioCodec(codec), ExtractAudioChannels(channelSource));
+    }
+
+    private static string NormalizeAudioCodec(string codec)
+    {
+        if (codec.IsNullOrWhiteSpace())
+        {
+            return null;
+        }
+
+        var normalized = codec.Trim();
+
+        if (normalized.Contains("DTS-HD Master", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("DTS XLL", StringComparison.OrdinalIgnoreCase))
+        {
+            return "DTS-HD MA";
+        }
+
+        if (normalized.Contains("Dolby Digital Plus", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("E-AC-3", StringComparison.OrdinalIgnoreCase))
+        {
+            return "DDP";
+        }
+
+        if (normalized.Contains("Dolby TrueHD", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("TrueHD", StringComparison.OrdinalIgnoreCase))
+        {
+            return "TrueHD";
+        }
+
+        if (normalized.Contains("Dolby Digital", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("AC-3", StringComparison.OrdinalIgnoreCase))
+        {
+            return "DD";
+        }
+
+        if (normalized.StartsWith("DTS", StringComparison.OrdinalIgnoreCase))
+        {
+            return "DTS";
+        }
+
+        return normalized;
+    }
+
+    private static string ExtractAudioChannels(string value)
+    {
+        if (value.IsNullOrWhiteSpace())
+        {
+            return null;
+        }
+
+        var channelMatch = Regex.Match(value, @"(?<!\d)(?<channels>\d(?:\.\d))(?!\d)", RegexOptions.Compiled);
+
+        if (channelMatch.Success)
+        {
+            return channelMatch.Groups["channels"].Value;
+        }
+
+        channelMatch = Regex.Match(value, @"(?<channels>\d+)\s+channels?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        if (!channelMatch.Success || !int.TryParse(channelMatch.Groups["channels"].Value, out var channels))
+        {
+            return null;
+        }
+
+        return channels switch
+        {
+            1 => "1.0",
+            2 => "2.0",
+            6 => "5.1",
+            8 => "7.1",
+            _ => $"{channels}ch"
+        };
+    }
+
+    private static string NormalizeMediaLanguage(string language)
+    {
+        if (language.IsNullOrWhiteSpace())
+        {
+            return null;
+        }
+
+        var normalized = language.Trim();
+
+        return normalized.ToLowerInvariant() switch
+        {
+            "eng" => "English",
+            "en" => "English",
+            "chi" => "Chinese",
+            "zho" => "Chinese",
+            "zh" => "Chinese",
+            "jpn" => "Japanese",
+            "ja" => "Japanese",
+            "kor" => "Korean",
+            "ko" => "Korean",
+            _ => normalized
+        };
+    }
+
+    private static IEnumerable<KeyValuePair<string, JsonElement>> FindMediaProperties(IDictionary<string, JsonElement> properties, Func<string, bool> predicate)
+    {
+        if (properties == null)
+        {
+            yield break;
+        }
+
+        foreach (var property in properties)
+        {
+            foreach (var result in FindMediaProperties(property.Key, property.Value, predicate))
+            {
+                yield return result;
+            }
+        }
+    }
+
+    private static IEnumerable<KeyValuePair<string, JsonElement>> FindMediaProperties(string name, JsonElement element, Func<string, bool> predicate)
+    {
+        if (predicate(name))
+        {
+            yield return new KeyValuePair<string, JsonElement>(name, element);
+        }
+
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    foreach (var result in FindMediaProperties(property.Name, property.Value, predicate))
+                    {
+                        yield return result;
+                    }
+                }
+
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    foreach (var result in FindMediaProperties(name, item, predicate))
+                    {
+                        yield return result;
+                    }
+                }
+
+                break;
+        }
+    }
+
+    private static void AddAudioInfo(ICollection<ReleaseAudioInfo> audioInfo, JsonElement element, string propertyName)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    AddAudioInfo(audioInfo, item, propertyName);
+                }
+
+                break;
+            case JsonValueKind.Object:
+                if (TryParseAudioObject(element, out var parsedAudioInfo))
+                {
+                    AddAudioInfo(audioInfo, parsedAudioInfo);
+                }
+
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (property.Value.ValueKind == JsonValueKind.String)
+                    {
+                        var value = property.Value.GetString();
+
+                        if (value.IsNotNullOrWhiteSpace() && !IsAudioDetailProperty(property.Name))
+                        {
+                            AddAudioInfo(audioInfo, new ReleaseAudioInfo
+                            {
+                                Language = property.Name,
+                                Specification = value
+                            });
+                        }
+                    }
+                }
+
+                break;
+            case JsonValueKind.String:
+                AddAudioText(audioInfo, element.GetString());
+                break;
+        }
+    }
+
+    private static bool TryParseAudioObject(JsonElement element, out ReleaseAudioInfo audioInfo)
+    {
+        var language = GetFirstStringProperty(element, "language", "lang", "audioLanguage", "audioLang", "locale");
+        var explicitSpecification = GetFirstStringProperty(element, "specification", "spec", "audioSpecification");
+        var codec = GetFirstStringProperty(element, "codec", "codecName", "codecId", "audioCodec", "format", "formatName", "encoding");
+        var profile = GetFirstStringProperty(element, "profile", "formatProfile");
+        var channels = GetFirstStringProperty(element, "channels", "channel", "channelLayout");
+        var title = GetFirstStringProperty(element, "title", "name", "description");
+        var specification = explicitSpecification.IsNotNullOrWhiteSpace()
+            ? explicitSpecification
+            : JoinMediaParts(codec, profile, channels);
+
+        if (language.IsNullOrWhiteSpace() && specification.IsNullOrWhiteSpace() && title.IsNotNullOrWhiteSpace())
+        {
+            audioInfo = ParseAudioText(title);
+            return audioInfo.Language.IsNotNullOrWhiteSpace() || audioInfo.Specification.IsNotNullOrWhiteSpace();
+        }
+
+        if (specification.IsNotNullOrWhiteSpace() &&
+            channels.IsNotNullOrWhiteSpace() &&
+            !specification.Contains(channels, StringComparison.OrdinalIgnoreCase))
+        {
+            specification = JoinMediaParts(specification, channels);
+        }
+
+        audioInfo = new ReleaseAudioInfo
+        {
+            Language = language,
+            Specification = specification
+        };
+
+        return audioInfo.Language.IsNotNullOrWhiteSpace() || audioInfo.Specification.IsNotNullOrWhiteSpace();
+    }
+
+    private static void AddAudioText(ICollection<ReleaseAudioInfo> audioInfo, string value)
+    {
+        foreach (var part in SplitMediaValues(value, splitCommasWithColon: true))
+        {
+            AddAudioInfo(audioInfo, ParseAudioText(part));
+        }
+    }
+
+    private static ReleaseAudioInfo ParseAudioText(string value)
+    {
+        var normalized = value?.Trim();
+
+        if (normalized.IsNullOrWhiteSpace())
+        {
+            return new ReleaseAudioInfo();
+        }
+
+        var match = Regex.Match(normalized, @"^(?<language>[A-Za-z][A-Za-z\s()/.-]{1,40})\s*[:=-]\s*(?<specification>.+)$", RegexOptions.Compiled);
+
+        if (!match.Success)
+        {
+            match = Regex.Match(normalized, @"^(?<language>English|Chinese|Mandarin|Cantonese|Japanese|Korean|French|German|Spanish|Italian|Russian|Thai|Vietnamese)\s+(?<specification>.+)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        }
+
+        if (match.Success)
+        {
+            return new ReleaseAudioInfo
+            {
+                Language = match.Groups["language"].Value.Trim(),
+                Specification = match.Groups["specification"].Value.Trim()
+            };
+        }
+
+        return new ReleaseAudioInfo
+        {
+            Language = normalized
+        };
+    }
+
+    private static void AddAudioInfo(ICollection<ReleaseAudioInfo> audioInfo, ReleaseAudioInfo value)
+    {
+        if (value == null ||
+            (value.Language.IsNullOrWhiteSpace() && value.Specification.IsNullOrWhiteSpace()))
+        {
+            return;
+        }
+
+        if (audioInfo.Any(x => string.Equals(x.Language, value.Language, StringComparison.OrdinalIgnoreCase) &&
+                               string.Equals(x.Specification, value.Specification, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        audioInfo.Add(value);
+    }
+
+    private static void AddSubtitleLanguages(ICollection<string> subtitleLanguages, JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    AddSubtitleLanguages(subtitleLanguages, item);
+                }
+
+                break;
+            case JsonValueKind.Object:
+                var language = GetFirstStringProperty(element, "language", "lang", "subtitleLanguage", "subtitleLang", "locale", "name");
+
+                if (language.IsNotNullOrWhiteSpace())
+                {
+                    AddDistinct(subtitleLanguages, language);
+                    break;
+                }
+
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (property.Value.ValueKind == JsonValueKind.String)
+                    {
+                        AddDistinct(subtitleLanguages, IsSubtitleDetailProperty(property.Name) ? property.Value.GetString() : property.Name);
+                    }
+                }
+
+                break;
+            case JsonValueKind.String:
+                foreach (var part in SplitMediaValues(element.GetString(), splitCommasWithColon: false))
+                {
+                    AddDistinct(subtitleLanguages, part);
+                }
+
+                break;
+        }
+    }
+
+    private static string GetFirstStringProperty(JsonElement element, params string[] propertyNames)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var normalizedPropertyNames = propertyNames.Select(NormalizePropertyName).ToHashSet();
+
+        foreach (var property in element.EnumerateObject())
+        {
+            if (normalizedPropertyNames.Contains(NormalizePropertyName(property.Name)))
+            {
+                return GetElementString(property.Value);
+            }
+        }
+
+        return null;
+    }
+
+    private static string GetElementString(JsonElement element)
+    {
+        return element.ValueKind switch
+        {
+            JsonValueKind.String => element.GetString(),
+            JsonValueKind.Number => element.ToString(),
+            _ => null
+        };
+    }
+
+    private static IEnumerable<string> SplitMediaValues(string value, bool splitCommasWithColon)
+    {
+        if (value.IsNullOrWhiteSpace())
+        {
+            return Enumerable.Empty<string>();
+        }
+
+        var separatorPattern = splitCommasWithColon
+            ? @"[;|\r\n]+|,\s*(?=[^,]+:)"
+            : @"[;,|\r\n]+";
+
+        return Regex.Split(value, separatorPattern)
+            .Select(x => x.Trim())
+            .Where(x => x.IsNotNullOrWhiteSpace());
+    }
+
+    private static string JoinMediaParts(params string[] parts)
+    {
+        return string.Join(" ", parts
+            .Where(x => x.IsNotNullOrWhiteSpace())
+            .Select(x => x.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase));
+    }
+
+    private static void AddDistinct(ICollection<string> values, string value)
+    {
+        value = value?.Trim();
+
+        if (value.IsNullOrWhiteSpace() ||
+            values.Any(x => string.Equals(x, value, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        values.Add(value);
+    }
+
+    private static bool IsAudioProperty(string propertyName)
+    {
+        var normalized = NormalizePropertyName(propertyName);
+
+        return normalized is "audio" or "audios" or "audioinfo" or "audioinfos" or "audiolist" or "audiolists" or "audiotrack" or "audiotracks";
+    }
+
+    private static bool IsAudioDetailProperty(string propertyName)
+    {
+        var normalized = NormalizePropertyName(propertyName);
+
+        return normalized is "language" or "lang" or "audiolanguage" or "audiolang" or "locale" or "specification" or "spec" or "audiospecification" or "codec" or "codecname" or "codecid" or "audiocodec" or "format" or "formatname" or "encoding" or "profile" or "formatprofile" or "channels" or "channel" or "channellayout" or "title" or "name" or "description";
+    }
+
+    private static bool IsSubtitleProperty(string propertyName)
+    {
+        var normalized = NormalizePropertyName(propertyName);
+
+        return normalized is "sub" or "subs" or "subtitle" or "subtitles" or "subtitleinfo" or "subtitleinfos" or "subtitlelist" or "subtitlelists";
+    }
+
+    private static bool IsSubtitleDetailProperty(string propertyName)
+    {
+        var normalized = NormalizePropertyName(propertyName);
+
+        return normalized is "language" or "lang" or "subtitlelanguage" or "subtitlelang" or "locale" or "name";
+    }
+
+    private static string NormalizePropertyName(string propertyName)
+    {
+        return new string((propertyName ?? string.Empty)
+            .Where(char.IsLetterOrDigit)
+            .Select(char.ToLowerInvariant)
+            .ToArray());
     }
 
     public Action<IDictionary<string, string>, DateTime?> CookiesUpdater { get; set; }
@@ -489,7 +1252,12 @@ internal class MTeamTpApiTorrent
 
     public string Imdb { get; set; }
     public string Size { get; set; }
+    [JsonPropertyName("mediainfo")]
+    public string MediaInfo { get; set; }
     public MTeamTpApiReleaseStatus Status { get; set; }
+
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public IDictionary<string, JsonElement> AdditionalProperties { get; set; }
 }
 
 internal class MTeamTpApiReleaseStatus
@@ -504,4 +1272,10 @@ internal class MTeamTpApiReleaseStatus
 internal class MTeamTpApiDownloadTokenResponse
 {
     public string Data { get; set; }
+}
+
+internal class MTeamTpApiMediaInfoResponse
+{
+    public string Data { get; set; }
+    public string Message { get; set; }
 }

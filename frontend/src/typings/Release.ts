@@ -1,6 +1,11 @@
 import ModelBase from 'App/ModelBase';
 import { IndexerCategory } from 'Indexer/Indexer';
 
+export interface ReleaseAudioInfo {
+  language?: string;
+  specification?: string;
+}
+
 interface Release extends ModelBase {
   guid: string;
   categories: IndexerCategory[];
@@ -23,6 +28,9 @@ interface Release extends ModelBase {
   seeders?: number;
   leechers?: number;
   indexerFlags: string[];
+  languages: string[];
+  subs: string[];
+  audioInfo: ReleaseAudioInfo[];
 }
 
 export default Release;

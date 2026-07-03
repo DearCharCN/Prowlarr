@@ -40,7 +40,7 @@ $hoverScale: 1.05;
   text-overflow: ellipsis;
   white-space: nowrap;
 
-  & span {
+  & > span {
     margin-right: 8px;
   }
 }

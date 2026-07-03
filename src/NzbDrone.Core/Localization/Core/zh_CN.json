@@ -43,6 +43,8 @@
     "Artist": "艺术家",
     "Audio": "音轨",
     "AudioSearch": "音频搜索",
+    "MultiAudioTracks": "\u591a\u97f3\u8f68",
+    "MultiSubtitles": "\u591a\u5b57\u5e55",
     "Subtitles": "字幕",
     "Auth": "认证",
     "Authentication": "认证",

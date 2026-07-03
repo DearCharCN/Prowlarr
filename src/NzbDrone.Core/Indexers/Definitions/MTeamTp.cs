@@ -572,7 +572,7 @@ public class MTeamTpParser : IParseIndexerResponse
             AddAudioInfo(audioInfo, new ReleaseAudioInfo
             {
                 Language = language,
-                Specification = FormatAudioSpecification(codec, description)
+                Specification = FormatAudioSpecification(codec, description, description)
             });
         }
 
@@ -581,12 +581,13 @@ public class MTeamTpParser : IParseIndexerResponse
             var properties = section;
             var language = GetFirstValue(properties, "Language");
             var codec = GetFirstValue(properties, "Commercial name", "Format", "Codec ID");
+            var profile = GetFirstValue(properties, "Format profile", "Format settings", "Title");
             var channels = GetFirstValue(properties, "Channel(s)", "Channel layout");
 
             AddAudioInfo(audioInfo, new ReleaseAudioInfo
             {
                 Language = NormalizeMediaLanguage(language),
-                Specification = FormatAudioSpecification(codec, channels)
+                Specification = FormatAudioSpecification(codec, channels, profile)
             });
         }
     }
@@ -755,9 +756,9 @@ public class MTeamTpParser : IParseIndexerResponse
         return null;
     }
 
-    private static string FormatAudioSpecification(string codec, string channelSource)
+    private static string FormatAudioSpecification(string codec, string channelSource, params string[] detailSources)
     {
-        return JoinMediaParts(NormalizeAudioCodec(codec), ExtractAudioChannels(channelSource));
+        return JoinMediaParts(NormalizeAudioCodec(codec), ExtractObjectAudio(codec, channelSource, detailSources), ExtractAudioChannels(channelSource));
     }
 
     private static string NormalizeAudioCodec(string codec)
@@ -830,6 +831,26 @@ public class MTeamTpParser : IParseIndexerResponse
             8 => "7.1",
             _ => $"{channels}ch"
         };
+    }
+
+    private static string ExtractObjectAudio(string codec, string channelSource, params string[] detailSources)
+    {
+        var sources = new[] { codec, channelSource }
+            .Concat(detailSources ?? Enumerable.Empty<string>());
+
+        return sources.Any(HasAtmos) ? "Atmos" : null;
+    }
+
+    private static bool HasAtmos(string value)
+    {
+        if (value.IsNullOrWhiteSpace())
+        {
+            return false;
+        }
+
+        return value.Contains("Atmos", StringComparison.OrdinalIgnoreCase) ||
+               value.Contains("JOC", StringComparison.OrdinalIgnoreCase) ||
+               value.Contains("Joint Object Coding", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string NormalizeMediaLanguage(string language)
@@ -953,9 +974,20 @@ public class MTeamTpParser : IParseIndexerResponse
         var profile = GetFirstStringProperty(element, "profile", "formatProfile");
         var channels = GetFirstStringProperty(element, "channels", "channel", "channelLayout");
         var title = GetFirstStringProperty(element, "title", "name", "description");
+        var objectAudio = ExtractObjectAudio(explicitSpecification, codec, profile, channels, title);
+        var displayProfile = HasAtmos(profile) ? null : profile;
+        var normalizedChannels = ExtractAudioChannels(channels) ?? channels;
+
+        if (objectAudio.IsNotNullOrWhiteSpace() &&
+            explicitSpecification.IsNotNullOrWhiteSpace() &&
+            explicitSpecification.Contains(objectAudio, StringComparison.OrdinalIgnoreCase))
+        {
+            objectAudio = null;
+        }
+
         var specification = explicitSpecification.IsNotNullOrWhiteSpace()
-            ? explicitSpecification
-            : JoinMediaParts(codec, profile, channels);
+            ? JoinMediaParts(explicitSpecification, objectAudio)
+            : JoinMediaParts(NormalizeAudioCodec(codec), objectAudio, displayProfile, normalizedChannels);
 
         if (language.IsNullOrWhiteSpace() && specification.IsNullOrWhiteSpace() && title.IsNotNullOrWhiteSpace())
         {
@@ -964,10 +996,10 @@ public class MTeamTpParser : IParseIndexerResponse
         }
 
         if (specification.IsNotNullOrWhiteSpace() &&
-            channels.IsNotNullOrWhiteSpace() &&
-            !specification.Contains(channels, StringComparison.OrdinalIgnoreCase))
+            normalizedChannels.IsNotNullOrWhiteSpace() &&
+            !specification.Contains(normalizedChannels, StringComparison.OrdinalIgnoreCase))
         {
-            specification = JoinMediaParts(specification, channels);
+            specification = JoinMediaParts(specification, normalizedChannels);
         }
 
         audioInfo = new ReleaseAudioInfo

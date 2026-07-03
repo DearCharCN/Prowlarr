@@ -151,6 +151,53 @@ namespace NzbDrone.Core.Test.IndexerTests.MTeamTpTests
         }
 
         [Test]
+        public async Task should_include_atmos_in_mediainfo_audio_specifications()
+        {
+            const string response = """
+                                    {
+                                      "message": "SUCCESS",
+                                      "data": {
+                                        "data": [
+                                          {
+                                            "id": "12345",
+                                            "name": "Movie 2026 2160p BluRay REMUX HEVC",
+                                            "smallDescr": "Test release",
+                                            "category": "421",
+                                            "numfiles": "1",
+                                            "size": "123456789",
+                                            "status": {
+                                              "createdDate": "2026-07-03 12:30:00",
+                                              "discount": "FREE",
+                                              "timesCompleted": "9",
+                                              "seeders": "7",
+                                              "leechers": "2"
+                                            },
+                                            "mediainfo": "General\r\n\r\nAudio #1\r\nFormat                                   : MLP FBA\r\nCommercial name                          : Dolby TrueHD with Dolby Atmos\r\nFormat profile                           : TrueHD+Atmos / TrueHD\r\nChannel(s)                               : 8 channels\r\nLanguage                                 : English\r\n\r\nAudio #2\r\nFormat                                   : E-AC-3 JOC\r\nCommercial name                          : Dolby Digital Plus with Dolby Atmos\r\nFormat profile                           : JOC\r\nChannel(s)                               : 6 channels\r\nLanguage                                 : Chinese\r\n"
+                                          }
+                                        ]
+                                      }
+                                    }
+                                    """;
+
+            Mocker.GetMock<IIndexerHttpClient>()
+                .Setup(o => o.ExecuteProxiedAsync(It.Is<HttpRequest>(v => v.Method == HttpMethod.Post), Subject.Definition))
+                .Returns<HttpRequest, IndexerDefinition>((r, d) => Task.FromResult(new HttpResponse(r, new HttpHeader { { "Content-Type", "application/json" } }, new CookieCollection(), response)));
+
+            var releases = (await Subject.Fetch(new MovieSearchCriteria { Categories = new[] { 2000 } })).Releases;
+
+            releases.Should().HaveCount(1);
+            releases[0].Should().BeOfType<TorrentInfo>();
+
+            var torrentInfo = releases[0] as TorrentInfo;
+
+            torrentInfo.AudioInfo.Should().BeEquivalentTo(new[]
+            {
+                new ReleaseAudioInfo { Language = "English", Specification = "TrueHD Atmos 7.1" },
+                new ReleaseAudioInfo { Language = "Chinese", Specification = "DDP Atmos 5.1" }
+            });
+        }
+
+        [Test]
         public async Task should_parse_bdinfo_audio_and_subtitle_tables()
         {
             const string response = """

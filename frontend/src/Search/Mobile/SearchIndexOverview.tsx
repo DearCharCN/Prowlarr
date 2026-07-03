@@ -10,6 +10,12 @@ import DownloadProtocol from 'DownloadClient/DownloadProtocol';
 import { icons, kinds } from 'Helpers/Props';
 import ProtocolLabel from 'Indexer/Index/Table/ProtocolLabel';
 import { IndexerCategory } from 'Indexer/Indexer';
+import MediaInfoDisplay, {
+  getAudioDetailItems,
+  getAudioDisplayText,
+  getSubtitleDetailItems,
+  getSubtitleDisplayText,
+} from 'Search/MediaInfoDisplay';
 import OverrideMatchModal from 'Search/OverrideMatch/OverrideMatchModal';
 import CategoryLabel from 'Search/Table/CategoryLabel';
 import Peers from 'Search/Table/Peers';
@@ -70,30 +76,6 @@ function getDownloadTooltip(
   }
 
   return translate('AddToDownloadClient');
-}
-
-function formatList(values: string[] = []) {
-  return values.filter(Boolean).join(', ');
-}
-
-function formatAudioInfo(
-  languages: string[] = [],
-  audioInfo: ReleaseAudioInfo[] = []
-) {
-  if (audioInfo.length) {
-    return audioInfo
-      .map(({ language, specification }) => {
-        if (language && specification) {
-          return `${language}: ${specification}`;
-        }
-
-        return language || specification;
-      })
-      .filter(Boolean)
-      .join('; ');
-  }
-
-  return formatList(languages);
 }
 
 interface SearchIndexOverviewProps {
@@ -164,8 +146,10 @@ function SearchIndexOverview(props: SearchIndexOverviewProps) {
   const { items: downloadClients } = useSelector(
     createEnabledDownloadClientsSelector(protocol)
   );
-  const audioSummary = formatAudioInfo(languages, audioInfo);
-  const subtitlesSummary = formatList(subs);
+  const audioDetails = getAudioDetailItems(languages, audioInfo);
+  const subtitleDetails = getSubtitleDetailItems(subs);
+  const audioDisplayText = getAudioDisplayText(languages, audioInfo);
+  const subtitleDisplayText = getSubtitleDisplayText(subs);
 
   const onGrabPressWrapper = useCallback(() => {
     onGrabPress({
@@ -277,24 +261,28 @@ function SearchIndexOverview(props: SearchIndexOverviewProps) {
                 : null}
             </div>
 
-            {audioSummary || subtitlesSummary ? (
-              <div
-                className={styles.mediaRow}
-                title={[
-                  audioSummary ? `${translate('Audio')}: ${audioSummary}` : '',
-                  subtitlesSummary
-                    ? `${translate('Subtitles')}: ${subtitlesSummary}`
-                    : '',
-                ]
-                  .filter(Boolean)
-                  .join(' | ')}
-              >
-                {audioSummary ? (
-                  <span>{`${translate('Audio')}: ${audioSummary}`}</span>
+            {audioDetails.length || subtitleDetails.length ? (
+              <div className={styles.mediaRow}>
+                {audioDetails.length ? (
+                  <span>
+                    {`${translate('Audio')}: `}
+                    <MediaInfoDisplay
+                      title={translate('Audio')}
+                      value={audioDisplayText}
+                      details={audioDetails}
+                    />
+                  </span>
                 ) : null}
 
-                {subtitlesSummary ? (
-                  <span>{`${translate('Subtitles')}: ${subtitlesSummary}`}</span>
+                {subtitleDetails.length ? (
+                  <span>
+                    {`${translate('Subtitles')}: `}
+                    <MediaInfoDisplay
+                      title={translate('Subtitles')}
+                      value={subtitleDisplayText}
+                      details={subtitleDetails}
+                    />
+                  </span>
                 ) : null}
               </div>
             ) : null}

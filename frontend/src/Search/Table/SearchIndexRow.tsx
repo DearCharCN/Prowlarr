@@ -12,6 +12,12 @@ import DownloadProtocol from 'DownloadClient/DownloadProtocol';
 import { icons, kinds, tooltipPositions } from 'Helpers/Props';
 import ProtocolLabel from 'Indexer/Index/Table/ProtocolLabel';
 import { IndexerCategory } from 'Indexer/Indexer';
+import MediaInfoDisplay, {
+  getAudioDetailItems,
+  getAudioDisplayText,
+  getSubtitleDetailItems,
+  getSubtitleDisplayText,
+} from 'Search/MediaInfoDisplay';
 import OverrideMatchModal from 'Search/OverrideMatch/OverrideMatchModal';
 import createEnabledDownloadClientsSelector from 'Store/Selectors/createEnabledDownloadClientsSelector';
 import { SelectStateInputProps } from 'typings/props';
@@ -68,30 +74,6 @@ function getDownloadTooltip(
   }
 
   return translate('AddToDownloadClient');
-}
-
-function formatList(values: string[] = []) {
-  return values.filter(Boolean).join(', ');
-}
-
-function formatAudioInfo(
-  languages: string[] = [],
-  audioInfo: ReleaseAudioInfo[] = []
-) {
-  if (audioInfo.length) {
-    return audioInfo
-      .map(({ language, specification }) => {
-        if (language && specification) {
-          return `${language}: ${specification}`;
-        }
-
-        return language || specification;
-      })
-      .filter(Boolean)
-      .join('; ');
-  }
-
-  return formatList(languages);
 }
 
 interface SearchIndexRowProps {
@@ -180,8 +162,10 @@ function SearchIndexRow(props: SearchIndexRowProps) {
   const { items: downloadClients } = useSelector(
     createEnabledDownloadClientsSelector(protocol)
   );
-  const audioSummary = formatAudioInfo(languages, audioInfo);
-  const subtitlesSummary = formatList(subs);
+  const audioDetails = getAudioDetailItems(languages, audioInfo);
+  const subtitleDetails = getSubtitleDetailItems(subs);
+  const audioDisplayText = getAudioDisplayText(languages, audioInfo);
+  const subtitleDisplayText = getSubtitleDisplayText(subs);
 
   const onGrabPressWrapper = useCallback(() => {
     onGrabPress({
@@ -311,26 +295,28 @@ function SearchIndexRow(props: SearchIndexRowProps) {
 
         if (name === 'languages') {
           return (
-            <VirtualTableRowCell
-              key={name}
-              className={styles[name]}
-              title={audioSummary}
-            >
-              <span className={styles.mediaText}>{audioSummary || '-'}</span>
+            <VirtualTableRowCell key={name} className={styles[name]}>
+              <MediaInfoDisplay
+                className={styles.mediaText}
+                title={translate('Audio')}
+                value={audioDisplayText}
+                details={audioDetails}
+                position={tooltipPositions.LEFT}
+              />
             </VirtualTableRowCell>
           );
         }
 
         if (name === 'subs') {
           return (
-            <VirtualTableRowCell
-              key={name}
-              className={styles[name]}
-              title={subtitlesSummary}
-            >
-              <span className={styles.mediaText}>
-                {subtitlesSummary || '-'}
-              </span>
+            <VirtualTableRowCell key={name} className={styles[name]}>
+              <MediaInfoDisplay
+                className={styles.mediaText}
+                title={translate('Subtitles')}
+                value={subtitleDisplayText}
+                details={subtitleDetails}
+                position={tooltipPositions.LEFT}
+              />
             </VirtualTableRowCell>
           );
         }

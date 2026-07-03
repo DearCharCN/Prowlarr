@@ -78,6 +78,8 @@
   "Artist": "Artist",
   "Audio": "Audio",
   "AudioSearch": "Audio Search",
+  "MultiAudioTracks": "Multiple Audio",
+  "MultiSubtitles": "Multiple Subtitles",
   "Subtitles": "Subtitles",
   "Auth": "Auth",
   "AuthBasic": "Basic (Browser Popup)",

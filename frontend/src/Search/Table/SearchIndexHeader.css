@@ -17,6 +17,13 @@
   flex: 0 0 130px;
 }
 
+.languages,
+.subs {
+  composes: headerCell from '~Components/Table/VirtualTableHeaderCell.css';
+
+  flex: 0 0 145px;
+}
+
 .age,
 .size,
 .files,

@@ -8,10 +8,12 @@ interface CssExports {
   'grabs': string;
   'indexer': string;
   'indexerFlags': string;
+  'languages': string;
   'peers': string;
   'protocol': string;
   'size': string;
   'sortTitle': string;
+  'subs': string;
 }
 export const cssExports: CssExports;
 export default cssExports;

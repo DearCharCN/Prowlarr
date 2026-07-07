@@ -121,6 +121,11 @@ namespace NzbDrone.Core.IndexerSearch
                                                        let audioInfo = FormatAudioInfo(c)
                                                        where audioInfo != null
                                                        select GetNabElement("audio", audioInfo, protocol),
+                            GetNabElement("mediaInfoStatus", r.MediaInfoStatus, protocol),
+                            GetNabElement("mediaInfoSearchId", r.MediaInfoSearchId, protocol),
+                            GetNabElement("mediaInfoProgressStatus", r.MediaInfoProgressStatus, protocol),
+                            r.MediaInfoProgressStatus == null ? null : GetNabElement("mediaInfoProgressCompleted", r.MediaInfoProgressCompleted, protocol),
+                            r.MediaInfoProgressStatus == null ? null : GetNabElement("mediaInfoProgressTotal", r.MediaInfoProgressTotal, protocol),
                             r.Genres == null ? null : GetNabElement("genre", string.Join(", ", r.Genres), protocol),
                             r.TvRageId == 0 ? null : GetNabElement("rageid", r.TvRageId, protocol),
                             r.TvdbId == 0 ? null : GetNabElement("tvdbid", r.TvdbId, protocol),

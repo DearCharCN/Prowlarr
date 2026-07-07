@@ -99,6 +99,24 @@ function SearchIndexSortMenu(props: SearchIndexSortMenuProps) {
         >
           {translate('Category')}
         </SortMenuItem>
+
+        <SortMenuItem
+          name="languages"
+          sortKey={sortKey}
+          sortDirection={sortDirection}
+          onPress={onSortSelect}
+        >
+          {translate('Audio')}
+        </SortMenuItem>
+
+        <SortMenuItem
+          name="subs"
+          sortKey={sortKey}
+          sortDirection={sortDirection}
+          onPress={onSortSelect}
+        >
+          {translate('Subtitles')}
+        </SortMenuItem>
       </MenuContent>
     </SortMenu>
   );

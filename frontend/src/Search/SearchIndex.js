@@ -253,6 +253,10 @@ class SearchIndex extends Component {
       isGrabbing,
       error,
       grabError,
+      mediaInfoTotal,
+      mediaInfoCompleted,
+      isMediaInfoFetching,
+      isMediaInfoComplete,
       totalItems,
       items,
       columns,
@@ -403,6 +407,10 @@ class SearchIndex extends Component {
           isPopulated={isPopulated}
           isGrabbing={isGrabbing}
           grabError={grabError}
+          mediaInfoTotal={mediaInfoTotal}
+          mediaInfoCompleted={mediaInfoCompleted}
+          isMediaInfoFetching={isMediaInfoFetching}
+          isMediaInfoComplete={isMediaInfoComplete}
           selectedCount={selectedIndexerIds.length}
           itemCount={items.length}
           hasIndexers={hasIndexers}
@@ -420,6 +428,10 @@ SearchIndex.propTypes = {
   isGrabbing: PropTypes.bool.isRequired,
   error: PropTypes.object,
   grabError: PropTypes.object,
+  mediaInfoTotal: PropTypes.number.isRequired,
+  mediaInfoCompleted: PropTypes.number.isRequired,
+  isMediaInfoFetching: PropTypes.bool.isRequired,
+  isMediaInfoComplete: PropTypes.bool.isRequired,
   totalItems: PropTypes.number.isRequired,
   items: PropTypes.arrayOf(PropTypes.object).isRequired,
   columns: PropTypes.arrayOf(PropTypes.object).isRequired,

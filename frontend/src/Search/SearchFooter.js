@@ -160,7 +160,11 @@ class SearchFooter extends Component {
       onInputChange,
       onBulkGrabPress,
       itemCount,
-      selectedCount
+      selectedCount,
+      mediaInfoTotal,
+      mediaInfoCompleted,
+      isMediaInfoFetching,
+      isMediaInfoComplete
     } = this.props;
 
     const {
@@ -197,6 +201,12 @@ class SearchFooter extends Component {
 
     if (isPopulated) {
       footerLabel = selectedCount === 0 ? translate('FoundCountReleases', { itemCount }) : translate('SelectedCountOfCountReleases', { selectedCount, itemCount });
+
+      if (mediaInfoTotal > 0) {
+        footerLabel = isMediaInfoFetching ?
+          translate('QueryingAdditionalDataProgress', { completed: mediaInfoCompleted, total: mediaInfoTotal }) :
+          isMediaInfoComplete ? translate('AdditionalDataComplete') : footerLabel;
+      }
     }
 
     return (
@@ -316,6 +326,10 @@ SearchFooter.propTypes = {
   defaultSearchOffset: PropTypes.number.isRequired,
   selectedCount: PropTypes.number.isRequired,
   itemCount: PropTypes.number.isRequired,
+  mediaInfoTotal: PropTypes.number.isRequired,
+  mediaInfoCompleted: PropTypes.number.isRequired,
+  isMediaInfoFetching: PropTypes.bool.isRequired,
+  isMediaInfoComplete: PropTypes.bool.isRequired,
   isFetching: PropTypes.bool.isRequired,
   isPopulated: PropTypes.bool.isRequired,
   isGrabbing: PropTypes.bool.isRequired,

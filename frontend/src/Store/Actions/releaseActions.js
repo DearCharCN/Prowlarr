@@ -12,7 +12,6 @@ import translate from 'Utilities/String/translate';
 import { set, update, updateItem } from './baseActions';
 import createHandleActions from './Creators/createHandleActions';
 import createSetClientSideCollectionFilterReducer from './Creators/Reducers/createSetClientSideCollectionFilterReducer';
-import createSetClientSideCollectionSortReducer from './Creators/Reducers/createSetClientSideCollectionSortReducer';
 import createSetTableOptionReducer from './Creators/Reducers/createSetTableOptionReducer';
 
 //
@@ -25,6 +24,7 @@ let mediaInfoAbortRequests = [];
 let mediaInfoSearchId = 0;
 
 const mediaInfoConcurrency = 4;
+const mediaInfoSortKeys = ['languages', 'subs'];
 
 //
 // State
@@ -33,6 +33,10 @@ export const defaultState = {
   isFetching: false,
   isPopulated: false,
   isGrabbing: false,
+  isMediaInfoFetching: false,
+  isMediaInfoComplete: false,
+  mediaInfoTotal: 0,
+  mediaInfoCompleted: 0,
   error: null,
   grabError: null,
   items: [],
@@ -116,13 +120,13 @@ export const defaultState = {
     {
       name: 'languages',
       label: () => translate('Audio'),
-      isSortable: false,
+      isSortable: true,
       isVisible: true
     },
     {
       name: 'subs',
       label: () => translate('Subtitles'),
-      isSortable: false,
+      isSortable: true,
       isVisible: true
     },
     {
@@ -175,12 +179,12 @@ export const defaultState = {
       }
     },
 
-    languages: function(item) {
-      return getAudioSummary(item);
+    languages: function(item, sortDirection) {
+      return getMediaInfoSortValue(item, 'languages', sortDirection);
     },
 
-    subs: function(item) {
-      return getListSummary(item.subs);
+    subs: function(item, sortDirection) {
+      return getMediaInfoSortValue(item, 'subs', sortDirection);
     }
   },
 
@@ -193,6 +197,18 @@ export const defaultState = {
   ],
 
   filterPredicates: {
+    languages: function(item, filterValue, type) {
+      const predicate = filterTypePredicates[type];
+
+      return predicate(getAudioSummary(item), filterValue);
+    },
+
+    subs: function(item, filterValue, type) {
+      const predicate = filterTypePredicates[type];
+
+      return predicate(getListSummary(item.subs), filterValue);
+    },
+
     peers: function(item, filterValue, type) {
       const predicate = filterTypePredicates[type];
 
@@ -252,6 +268,16 @@ export const defaultState = {
       name: 'peers',
       label: () => translate('Peers'),
       type: filterBuilderTypes.NUMBER
+    },
+    {
+      name: 'languages',
+      label: () => translate('Audio'),
+      type: filterBuilderTypes.STRING
+    },
+    {
+      name: 'subs',
+      label: () => translate('Subtitles'),
+      type: filterBuilderTypes.STRING
     }
   ],
   selectedFilterKey: 'all'
@@ -325,31 +351,87 @@ function getAudioSummary(item) {
   return getListSummary(languages);
 }
 
+function isMediaInfoSortKey(sortKey) {
+  return mediaInfoSortKeys.includes(sortKey);
+}
+
+function getMediaInfoSummary(item, sortKey) {
+  if (sortKey === 'languages') {
+    return getAudioSummary(item);
+  }
+
+  return getListSummary(item.subs);
+}
+
+function getMediaInfoSortValue(item, sortKey, sortDirection) {
+  const sortValue = item.mediaInfoSortValues?.[sortKey];
+  const normalized = sortValue?.trim().toLocaleLowerCase();
+  const hasValueGroup = sortDirection === sortDirections.DESCENDING ? '1' : '0';
+  const emptyGroup = sortDirection === sortDirections.DESCENDING ? '0' : '1';
+
+  if (!normalized) {
+    return `${emptyGroup}|`;
+  }
+
+  return `${hasValueGroup}|${normalized}`;
+}
+
+function snapshotMediaInfoSortValues(items, sortKey) {
+  return items.map((item) => {
+    return {
+      ...item,
+      mediaInfoSortValues: {
+        ...item.mediaInfoSortValues,
+        [sortKey]: getMediaInfoSummary(item, sortKey)
+      }
+    };
+  });
+}
+
+function getMediaInfoProgress(releases = []) {
+  const progressRelease = releases.find((release) => {
+    return release.mediaInfoProgressStatus;
+  });
+
+  if (progressRelease) {
+    const total = progressRelease.mediaInfoProgressTotal || 0;
+    const completed = progressRelease.mediaInfoProgressCompleted || 0;
+
+    return {
+      isMediaInfoFetching: progressRelease.mediaInfoProgressStatus === 'pending',
+      isMediaInfoComplete: progressRelease.mediaInfoProgressStatus === 'completed',
+      mediaInfoTotal: total,
+      mediaInfoCompleted: completed
+    };
+  }
+
+  const pendingCount = releases.filter((release) => {
+    return release.mediaInfoStatus === 'pending';
+  }).length;
+
+  return {
+    isMediaInfoFetching: pendingCount > 0,
+    isMediaInfoComplete: pendingCount === 0,
+    mediaInfoTotal: pendingCount,
+    mediaInfoCompleted: 0
+  };
+}
+
 function normalizeMediaInfoColumns(state) {
   const releaseState = getSectionState(state, section);
   const normalizedColumns = releaseState.columns.map((column) => {
     if (column.name === 'languages' || column.name === 'subs') {
       return {
         ...column,
-        isSortable: false
+        isSortable: true
       };
     }
 
     return column;
   });
 
-  const sortState = releaseState.sortKey === 'languages' || releaseState.sortKey === 'subs' ?
-    {
-      sortKey: defaultState.sortKey,
-      sortDirection: defaultState.sortDirection,
-      secondarySortKey: defaultState.secondarySortKey,
-      secondarySortDirection: defaultState.secondarySortDirection
-    } :
-    {};
-
   return {
-    columns: normalizedColumns,
-    ...sortState
+    columns: normalizedColumns
   };
 }
 
@@ -370,6 +452,11 @@ function fetchReleaseMediaInfo(releases, dispatch) {
     return release.mediaInfoStatus === 'pending';
   });
 
+  dispatch(set({
+    section,
+    ...getMediaInfoProgress(releases)
+  }));
+
   if (!pendingReleases.length) {
     return;
   }
@@ -386,7 +473,8 @@ function fetchReleaseMediaInfo(releases, dispatch) {
     while (activeRequests < mediaInfoConcurrency && queue.length) {
       const {
         guid,
-        indexerId
+        indexerId,
+        mediaInfoSearchId: releaseMediaInfoSearchId
       } = queue.shift();
 
       activeRequests++;
@@ -398,14 +486,20 @@ function fetchReleaseMediaInfo(releases, dispatch) {
         url: '/search/mediaInfo',
         method: 'POST',
         contentType: 'application/json',
-        data: JSON.stringify({ guid, indexerId })
+        data: JSON.stringify({ guid, indexerId, mediaInfoSearchId: releaseMediaInfoSearchId })
       });
 
       mediaInfoAbortRequests.push(abortRequest);
 
       request.done((data) => {
         if (searchId === mediaInfoSearchId) {
-          dispatch(updateRelease(data));
+          dispatch(batchActions([
+            updateRelease(data),
+            set({
+              section,
+              ...getMediaInfoProgress([data])
+            })
+          ]));
         }
       });
 
@@ -421,6 +515,7 @@ function fetchReleaseMediaInfo(releases, dispatch) {
       request.always(() => {
         activeRequests--;
         removeMediaInfoAbortRequest(abortRequest);
+
         startNext();
       });
     }
@@ -440,6 +535,10 @@ export const actionHandlers = handleThunks({
     dispatch(set({
       section,
       isFetching: true,
+      isMediaInfoFetching: false,
+      isMediaInfoComplete: false,
+      mediaInfoTotal: 0,
+      mediaInfoCompleted: 0,
       ...normalizeMediaInfoColumns(getState())
     }));
 
@@ -458,8 +557,13 @@ export const actionHandlers = handleThunks({
     });
 
     request.done((data) => {
+      const releaseState = getSectionState(getState(), section);
+      const releases = id == null && isMediaInfoSortKey(releaseState.sortKey) ?
+        snapshotMediaInfoSortValues(data, releaseState.sortKey) :
+        data;
+
       dispatch(batchActions([
-        id == null ? update({ section, data }) : updateItem({ section, ...data }),
+        id == null ? update({ section, data: releases }) : updateItem({ section, ...releases }),
 
         set({
           section,
@@ -470,7 +574,7 @@ export const actionHandlers = handleThunks({
       ]));
 
       if (id == null) {
-        fetchReleaseMediaInfo(data, dispatch);
+        fetchReleaseMediaInfo(releases, dispatch);
       }
     });
 
@@ -630,6 +734,32 @@ export const reducers = createHandleActions({
     return newState;
   },
 
+  [SET_RELEASES_SORT]: (state, { payload }) => {
+    const newState = getSectionState(state, section);
+
+    const sortKey = payload.sortKey || newState.sortKey;
+    let sortDirection = payload.sortDirection;
+
+    if (!sortDirection) {
+      if (payload.sortKey === newState.sortKey) {
+        sortDirection = newState.sortDirection === sortDirections.ASCENDING ?
+          sortDirections.DESCENDING :
+          sortDirections.ASCENDING;
+      } else {
+        sortDirection = newState.sortDirection;
+      }
+    }
+
+    newState.sortKey = sortKey;
+    newState.sortDirection = sortDirection;
+
+    if (isMediaInfoSortKey(sortKey)) {
+      newState.items = snapshotMediaInfoSortValues(newState.items, sortKey);
+    }
+
+    return updateSectionState(state, section, newState);
+  },
+
   [SET_SEARCH_DEFAULT]: function(state, { payload }) {
     const newState = getSectionState(state, section);
 
@@ -642,7 +772,6 @@ export const reducers = createHandleActions({
   },
 
   [SET_RELEASES_FILTER]: createSetClientSideCollectionFilterReducer(section),
-  [SET_RELEASES_SORT]: createSetClientSideCollectionSortReducer(section),
 
   [SET_RELEASES_TABLE_OPTION]: createSetTableOptionReducer(section)
 

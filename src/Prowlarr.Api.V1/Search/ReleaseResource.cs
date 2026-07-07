@@ -38,6 +38,10 @@ namespace Prowlarr.Api.V1.Search
         public ICollection<string> Subs { get; set; }
         public ICollection<ReleaseAudioInfo> AudioInfo { get; set; }
         public string MediaInfoStatus { get; set; }
+        public string MediaInfoSearchId { get; set; }
+        public string MediaInfoProgressStatus { get; set; }
+        public int MediaInfoProgressCompleted { get; set; }
+        public int MediaInfoProgressTotal { get; set; }
         public ICollection<IndexerCategory> Categories { get; set; }
 
         public string MagnetUrl { get; set; }
@@ -103,6 +107,10 @@ namespace Prowlarr.Api.V1.Search
                 Subs = releaseInfo.Subs,
                 AudioInfo = releaseInfo.AudioInfo,
                 MediaInfoStatus = releaseInfo.MediaInfoStatus,
+                MediaInfoSearchId = releaseInfo.MediaInfoSearchId,
+                MediaInfoProgressStatus = releaseInfo.MediaInfoProgressStatus,
+                MediaInfoProgressCompleted = releaseInfo.MediaInfoProgressCompleted,
+                MediaInfoProgressTotal = releaseInfo.MediaInfoProgressTotal,
 
                 //ReleaseWeight
                 MagnetUrl = torrentInfo.MagnetUrl,
@@ -149,6 +157,10 @@ namespace Prowlarr.Api.V1.Search
             model.Subs = resource.Subs ?? new List<string>();
             model.AudioInfo = resource.AudioInfo ?? new List<ReleaseAudioInfo>();
             model.MediaInfoStatus = resource.MediaInfoStatus;
+            model.MediaInfoSearchId = resource.MediaInfoSearchId;
+            model.MediaInfoProgressStatus = resource.MediaInfoProgressStatus;
+            model.MediaInfoProgressCompleted = resource.MediaInfoProgressCompleted;
+            model.MediaInfoProgressTotal = resource.MediaInfoProgressTotal;
 
             return model;
         }
@@ -162,5 +174,9 @@ namespace Prowlarr.Api.V1.Search
         public ICollection<string> Subs { get; set; }
         public ICollection<ReleaseAudioInfo> AudioInfo { get; set; }
         public string MediaInfoStatus { get; set; }
+        public string MediaInfoSearchId { get; set; }
+        public string MediaInfoProgressStatus { get; set; }
+        public int MediaInfoProgressCompleted { get; set; }
+        public int MediaInfoProgressTotal { get; set; }
     }
 }

@@ -31,6 +31,7 @@ namespace Prowlarr.Api.V1.Search
         private readonly Logger _logger;
 
         private readonly ICached<ReleaseInfo> _remoteReleaseCache;
+        private readonly ICached<SearchMediaInfoProgress> _mediaInfoProgressCache;
 
         public SearchController(IReleaseSearchService releaseSearchService, IDownloadService downloadService, IIndexerFactory indexerFactory, IDownloadMappingService downloadMappingService, ICacheManager cacheManager, Logger logger)
         {
@@ -44,6 +45,7 @@ namespace Prowlarr.Api.V1.Search
             PostValidator.RuleFor(s => s.Guid).NotEmpty();
 
             _remoteReleaseCache = cacheManager.GetCache<ReleaseInfo>(GetType(), "remoteReleases");
+            _mediaInfoProgressCache = cacheManager.GetCache<SearchMediaInfoProgress>(GetType(), "mediaInfoProgress");
         }
 
         [NonAction]
@@ -165,6 +167,7 @@ namespace Prowlarr.Api.V1.Search
 
             var indexerDef = _indexerFactory.Get(release.IndexerId);
             var indexer = _indexerFactory.GetInstance(indexerDef);
+            var wasPending = releaseInfo.MediaInfoStatus == "pending";
 
             if (indexer is IIndexerMediaInfoEnricher mediaInfoEnricher)
             {
@@ -176,6 +179,11 @@ namespace Prowlarr.Api.V1.Search
                 releaseInfo.MediaInfoStatus = "unavailable";
             }
 
+            var mediaInfoSearchId = release.MediaInfoSearchId.IsNullOrWhiteSpace() ? releaseInfo.MediaInfoSearchId : release.MediaInfoSearchId;
+
+            ApplyMediaInfoProgress(releaseInfo, mediaInfoSearchId, wasPending);
+            _remoteReleaseCache.Set(GetCacheKey(release.IndexerId, release.Guid), releaseInfo, TimeSpan.FromMinutes(30));
+
             return Ok(new ReleaseMediaInfoResource
             {
                 Guid = releaseInfo.Guid,
@@ -183,7 +191,11 @@ namespace Prowlarr.Api.V1.Search
                 Languages = releaseInfo.Languages,
                 Subs = releaseInfo.Subs,
                 AudioInfo = releaseInfo.AudioInfo,
-                MediaInfoStatus = releaseInfo.MediaInfoStatus
+                MediaInfoStatus = releaseInfo.MediaInfoStatus,
+                MediaInfoSearchId = releaseInfo.MediaInfoSearchId,
+                MediaInfoProgressStatus = releaseInfo.MediaInfoProgressStatus,
+                MediaInfoProgressCompleted = releaseInfo.MediaInfoProgressCompleted,
+                MediaInfoProgressTotal = releaseInfo.MediaInfoProgressTotal
             });
         }
 
@@ -232,9 +244,16 @@ namespace Prowlarr.Api.V1.Search
         protected virtual List<ReleaseResource> MapReleases(IEnumerable<ReleaseInfo> releases, string serverUrl)
         {
             var result = new List<ReleaseResource>();
+            var releaseList = releases.ToList();
+            var mediaInfoProgress = CreateMediaInfoProgress(releaseList);
 
-            foreach (var releaseInfo in releases)
+            foreach (var releaseInfo in releaseList)
             {
+                if (mediaInfoProgress != null)
+                {
+                    SetMediaInfoProgress(releaseInfo, mediaInfoProgress);
+                }
+
                 var release = releaseInfo.ToResource();
 
                 _remoteReleaseCache.Set(GetCacheKey(release), releaseInfo, TimeSpan.FromMinutes(30));
@@ -249,6 +268,68 @@ namespace Prowlarr.Api.V1.Search
             return result;
         }
 
+        private SearchMediaInfoProgress CreateMediaInfoProgress(List<ReleaseInfo> releases)
+        {
+            if (releases.All(x => x.MediaInfoStatus.IsNullOrWhiteSpace()))
+            {
+                return null;
+            }
+
+            var pendingCount = releases.Count(x => x.MediaInfoStatus == "pending");
+            var progress = new SearchMediaInfoProgress
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Status = pendingCount > 0 ? "pending" : "completed",
+                Completed = 0,
+                Total = pendingCount
+            };
+
+            _mediaInfoProgressCache.Set(progress.Id, progress, TimeSpan.FromMinutes(30));
+
+            return progress;
+        }
+
+        private void ApplyMediaInfoProgress(ReleaseInfo releaseInfo, string mediaInfoSearchId, bool completedPendingRelease)
+        {
+            if (mediaInfoSearchId.IsNullOrWhiteSpace())
+            {
+                return;
+            }
+
+            var progress = _mediaInfoProgressCache.Find(mediaInfoSearchId);
+
+            if (progress == null)
+            {
+                progress = new SearchMediaInfoProgress
+                {
+                    Id = mediaInfoSearchId,
+                    Status = "completed",
+                    Completed = completedPendingRelease ? 1 : releaseInfo.MediaInfoProgressCompleted,
+                    Total = completedPendingRelease ? 1 : releaseInfo.MediaInfoProgressTotal
+                };
+            }
+            else if (completedPendingRelease)
+            {
+                progress.Completed = Math.Min(progress.Completed + 1, progress.Total);
+            }
+
+            if (progress.Completed >= progress.Total)
+            {
+                progress.Status = "completed";
+            }
+
+            _mediaInfoProgressCache.Set(progress.Id, progress, TimeSpan.FromMinutes(30));
+            SetMediaInfoProgress(releaseInfo, progress);
+        }
+
+        private static void SetMediaInfoProgress(ReleaseInfo releaseInfo, SearchMediaInfoProgress progress)
+        {
+            releaseInfo.MediaInfoSearchId = progress.Id;
+            releaseInfo.MediaInfoProgressStatus = progress.Status;
+            releaseInfo.MediaInfoProgressCompleted = progress.Completed;
+            releaseInfo.MediaInfoProgressTotal = progress.Total;
+        }
+
         private string GetCacheKey(ReleaseResource resource)
         {
             return GetCacheKey(resource.IndexerId, resource.Guid);
@@ -258,5 +339,13 @@ namespace Prowlarr.Api.V1.Search
         {
             return string.Concat(indexerId, "_", guid);
         }
+    }
+
+    public class SearchMediaInfoProgress
+    {
+        public string Id { get; set; }
+        public string Status { get; set; }
+        public int Completed { get; set; }
+        public int Total { get; set; }
     }
 }

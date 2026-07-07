@@ -61,6 +61,10 @@ namespace NzbDrone.Core.Parser.Model
         public ICollection<ReleaseAudioInfo> AudioInfo { get; set; }
         public string MediaInfoId { get; set; }
         public string MediaInfoStatus { get; set; }
+        public string MediaInfoSearchId { get; set; }
+        public string MediaInfoProgressStatus { get; set; }
+        public int MediaInfoProgressCompleted { get; set; }
+        public int MediaInfoProgressTotal { get; set; }
         public ICollection<IndexerCategory> Categories { get; set; }
         public HashSet<IndexerFlag> IndexerFlags { get; set; }
 

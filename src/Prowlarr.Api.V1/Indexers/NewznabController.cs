@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Net.Http.Headers;
 using NLog;
+using NzbDrone.Common.Cache;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Common.Http;
 using NzbDrone.Core.Download;
@@ -18,6 +19,7 @@ using NzbDrone.Core.Indexers;
 using NzbDrone.Core.IndexerSearch;
 using NzbDrone.Core.Parser.Model;
 using NzbDrone.Core.ThingiProvider.Status;
+using Prowlarr.Api.V1.Search;
 using Prowlarr.Http.Extensions;
 using Prowlarr.Http.REST;
 using BadRequestException = NzbDrone.Core.Exceptions.BadRequestException;
@@ -36,6 +38,8 @@ namespace NzbDrone.Api.V1.Indexers
         private IDownloadMappingService _downloadMappingService { get; set; }
         private IDownloadService _downloadService { get; set; }
         private readonly Logger _logger;
+        private readonly ICached<ReleaseInfo> _remoteReleaseCache;
+        private readonly ICached<SearchMediaInfoProgress> _mediaInfoProgressCache;
 
         public NewznabController(IndexerFactory indexerFactory,
             IReleaseSearchService releaseSearchService,
@@ -43,6 +47,7 @@ namespace NzbDrone.Api.V1.Indexers
             IIndexerStatusService indexerStatusService,
             IDownloadMappingService downloadMappingService,
             IDownloadService downloadService,
+            ICacheManager cacheManager,
             Logger logger)
         {
             _indexerFactory = indexerFactory;
@@ -52,6 +57,8 @@ namespace NzbDrone.Api.V1.Indexers
             _downloadMappingService = downloadMappingService;
             _downloadService = downloadService;
             _logger = logger;
+            _remoteReleaseCache = cacheManager.GetCache<ReleaseInfo>(typeof(SearchController), "remoteReleases");
+            _mediaInfoProgressCache = cacheManager.GetCache<SearchMediaInfoProgress>(typeof(SearchController), "mediaInfoProgress");
         }
 
         [HttpGet("/api/v1/indexer/{id:int}/newznab")]
@@ -178,6 +185,7 @@ namespace NzbDrone.Api.V1.Indexers
                 case "book":
                 case "movie":
                     var results = await _releaseSearchService.Search(request, new List<int> { indexerDef.Id }, false);
+                    CacheSearchResultsForMediaInfo(results.Releases);
 
                     var blockedIndexerStatusPost = GetBlockedIndexerStatus(indexer);
 
@@ -355,6 +363,58 @@ namespace NzbDrone.Api.V1.Indexers
         private static int CalculateRetryAfterDisabledTill(DateTime disabledTill)
         {
             return Convert.ToInt32(disabledTill.ToLocalTime().Subtract(DateTime.Now).TotalSeconds);
+        }
+
+        private void CacheSearchResultsForMediaInfo(IEnumerable<ReleaseInfo> releases)
+        {
+            var releaseList = releases.ToList();
+            var mediaInfoProgress = CreateMediaInfoProgress(releaseList);
+
+            foreach (var releaseInfo in releaseList)
+            {
+                if (mediaInfoProgress != null)
+                {
+                    SetMediaInfoProgress(releaseInfo, mediaInfoProgress);
+                }
+
+                _remoteReleaseCache.Set(GetCacheKey(releaseInfo.IndexerId, releaseInfo.Guid), releaseInfo, TimeSpan.FromMinutes(30));
+            }
+
+            _remoteReleaseCache.ClearExpired();
+        }
+
+        private SearchMediaInfoProgress CreateMediaInfoProgress(List<ReleaseInfo> releases)
+        {
+            if (releases.All(x => x.MediaInfoStatus.IsNullOrWhiteSpace()))
+            {
+                return null;
+            }
+
+            var pendingCount = releases.Count(x => x.MediaInfoStatus == "pending");
+            var progress = new SearchMediaInfoProgress
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Status = pendingCount > 0 ? "pending" : "completed",
+                Completed = 0,
+                Total = pendingCount
+            };
+
+            _mediaInfoProgressCache.Set(progress.Id, progress, TimeSpan.FromMinutes(30));
+
+            return progress;
+        }
+
+        private static void SetMediaInfoProgress(ReleaseInfo releaseInfo, SearchMediaInfoProgress progress)
+        {
+            releaseInfo.MediaInfoSearchId = progress.Id;
+            releaseInfo.MediaInfoProgressStatus = progress.Status;
+            releaseInfo.MediaInfoProgressCompleted = progress.Completed;
+            releaseInfo.MediaInfoProgressTotal = progress.Total;
+        }
+
+        private static string GetCacheKey(int indexerId, string guid)
+        {
+            return string.Concat(indexerId, "_", guid);
         }
     }
 }

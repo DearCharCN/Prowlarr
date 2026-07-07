@@ -31,6 +31,7 @@ interface Release extends ModelBase {
   languages: string[];
   subs: string[];
   audioInfo: ReleaseAudioInfo[];
+  mediaInfoStatus?: string;
 }
 
 export default Release;

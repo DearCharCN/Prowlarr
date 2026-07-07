@@ -16,6 +16,8 @@ interface CssExports {
   'interactiveIcon': string;
   'languages': string;
   'manualDownloadContent': string;
+  'mediaCellContent': string;
+  'mediaLoadingIcon': string;
   'mediaText': string;
   'peers': string;
   'protocol': string;

@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using FluentValidation;
 using Newtonsoft.Json;
 using NLog;
+using NzbDrone.Common.Cache;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Common.Http;
 using NzbDrone.Common.Serializer;
@@ -21,12 +22,11 @@ using NzbDrone.Core.Indexers.Settings;
 using NzbDrone.Core.IndexerSearch.Definitions;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Parser.Model;
-using NzbDrone.Core.ThingiProvider;
 using NzbDrone.Core.Validation;
 
 namespace NzbDrone.Core.Indexers.Definitions;
 
-public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>
+public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>, IIndexerMediaInfoEnricher
 {
     public override string Name => "M-Team - TP";
     public override string[] IndexerUrls => new[]
@@ -44,10 +44,12 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>
     public override IndexerCapabilities Capabilities => SetCapabilities();
 
     public const string UserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/87.0.4280.88 Safari/537.35";
+    private readonly ICached<string> _mediaInfoCache;
 
-    public MTeamTp(IIndexerHttpClient httpClient, IEventAggregator eventAggregator, IIndexerStatusService indexerStatusService, IConfigService configService, Logger logger)
+    public MTeamTp(IIndexerHttpClient httpClient, IEventAggregator eventAggregator, IIndexerStatusService indexerStatusService, IConfigService configService, ICacheManager cacheManager, Logger logger)
         : base(httpClient, eventAggregator, indexerStatusService, configService, logger)
     {
+        _mediaInfoCache = cacheManager.GetCache<string>(GetType(), "MediaInfo");
     }
 
     public override IIndexerRequestGenerator GetRequestGenerator()
@@ -57,7 +59,7 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>
 
     public override IParseIndexerResponse GetParser()
     {
-        return new MTeamTpParser(Definition, Settings, Capabilities.Categories, BuildApiUrl(Settings), _httpClient, _logger);
+        return new MTeamTpParser(Settings, Capabilities.Categories, BuildApiUrl(Settings), _mediaInfoCache);
     }
 
     public override async Task<IndexerDownloadResponse> Download(Uri link)
@@ -83,6 +85,133 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>
         }
 
         return await base.Download(new Uri(jsonResponse.Data));
+    }
+
+    public ReleaseInfo EnrichReleaseMediaInfo(ReleaseInfo releaseInfo)
+    {
+        if (releaseInfo == null)
+        {
+            return null;
+        }
+
+        if (releaseInfo.MediaInfoId.IsNullOrWhiteSpace() ||
+            !int.TryParse(releaseInfo.MediaInfoId, out var torrentId))
+        {
+            releaseInfo.MediaInfoStatus = "unavailable";
+            return releaseInfo;
+        }
+
+        var mediaInfo = FetchMediaInfo(torrentId);
+
+        if (mediaInfo.IsNullOrWhiteSpace())
+        {
+            releaseInfo.MediaInfoStatus = "unavailable";
+            return releaseInfo;
+        }
+
+        var torrent = new MTeamTpApiTorrent
+        {
+            Id = releaseInfo.MediaInfoId,
+            MediaInfo = mediaInfo
+        };
+
+        var audioInfo = MTeamTpParser.ParseAudioInfo(torrent);
+        var subtitleLanguages = MTeamTpParser.ParseSubtitleLanguages(torrent);
+
+        releaseInfo.AudioInfo = audioInfo;
+        releaseInfo.Languages = audioInfo
+            .Select(x => x.Language)
+            .Where(x => x.IsNotNullOrWhiteSpace())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        releaseInfo.Subs = subtitleLanguages;
+        releaseInfo.MediaInfoStatus = audioInfo.Any() || subtitleLanguages.Any() ? "available" : "unavailable";
+
+        return releaseInfo;
+    }
+
+    private string FetchMediaInfo(int torrentId)
+    {
+        var apiUrl = BuildApiUrl(Settings);
+        var cacheKey = $"{apiUrl}:{torrentId}";
+        var cachedMediaInfo = _mediaInfoCache.Find(cacheKey);
+
+        if (cachedMediaInfo.IsNotNullOrWhiteSpace())
+        {
+            return cachedMediaInfo;
+        }
+
+        var request = new HttpRequestBuilder(apiUrl)
+            .Resource("/api/torrent/mediaInfo")
+            .AddQueryParam("id", torrentId)
+            .SetHeader("x-api-key", Settings.ApiKey)
+            .Accept(HttpAccept.Json)
+            .WithRateLimit(1)
+            .Post()
+            .Build();
+
+        request.Headers.UserAgent = UserAgent;
+
+        var mediaInfoIndexerRequest = new IndexerRequest(request);
+
+        try
+        {
+            var mediaInfoResponse = new IndexerResponse(mediaInfoIndexerRequest, _httpClient.ExecuteProxied(mediaInfoIndexerRequest.HttpRequest, Definition));
+
+            if (mediaInfoResponse.HttpResponse.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                _logger.Warn("M-Team mediaInfo request for torrent {0} was rate limited.", torrentId);
+                return null;
+            }
+
+            if (mediaInfoResponse.HttpResponse.HasHttpError)
+            {
+                _logger.Debug("M-Team mediaInfo request for torrent {0} failed with status {1}", torrentId, mediaInfoResponse.HttpResponse.StatusCode);
+                return null;
+            }
+
+            if (mediaInfoResponse.HttpResponse.Headers.ContentType?.Contains(HttpAccept.Json.Value) != true)
+            {
+                _logger.Debug("M-Team mediaInfo request for torrent {0} returned unexpected content type {1}", torrentId, mediaInfoResponse.HttpResponse.Headers.ContentType);
+                return null;
+            }
+
+            if (!STJson.TryDeserialize<MTeamTpApiMediaInfoResponse>(mediaInfoResponse.Content, out var jsonResponse))
+            {
+                _logger.Debug("M-Team mediaInfo request for torrent {0} returned invalid JSON", torrentId);
+                return null;
+            }
+
+            if (jsonResponse?.Message.IsNotNullOrWhiteSpace() == true &&
+                jsonResponse.Message.ToUpperInvariant() != "SUCCESS")
+            {
+                _logger.Debug("M-Team mediaInfo request for torrent {0} failed with API message: {1}", torrentId, jsonResponse.Message);
+                return null;
+            }
+
+            if (jsonResponse?.Data.IsNotNullOrWhiteSpace() == true)
+            {
+                _mediaInfoCache.Set(cacheKey, jsonResponse.Data, TimeSpan.FromDays(7));
+            }
+
+            return jsonResponse?.Data;
+        }
+        catch (HttpException ex)
+        {
+            if (ex.Response?.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                _logger.Warn("M-Team mediaInfo request for torrent {0} was rate limited.", torrentId);
+                return null;
+            }
+
+            _logger.Debug(ex, "M-Team mediaInfo request for torrent {0} failed", torrentId);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug(ex, "M-Team mediaInfo request for torrent {0} failed", torrentId);
+            return null;
+        }
     }
 
     protected override Task<HttpRequest> GetDownloadRequest(Uri link)
@@ -305,22 +434,17 @@ public class MTeamTpRequestGenerator : IIndexerRequestGenerator
 
 public class MTeamTpParser : IParseIndexerResponse
 {
-    private readonly ProviderDefinition _definition;
     private readonly MTeamTpSettings _settings;
     private readonly IndexerCapabilitiesCategories _categories;
     private readonly string _apiUrl;
-    private readonly IIndexerHttpClient _httpClient;
-    private readonly Logger _logger;
-    private bool _skipMediaInfoRequests;
+    private readonly ICached<string> _mediaInfoCache;
 
-    public MTeamTpParser(ProviderDefinition definition, MTeamTpSettings settings, IndexerCapabilitiesCategories categories, string apiUrl, IIndexerHttpClient httpClient, Logger logger)
+    public MTeamTpParser(MTeamTpSettings settings, IndexerCapabilitiesCategories categories, string apiUrl, ICached<string> mediaInfoCache)
     {
-        _definition = definition;
         _settings = settings;
         _categories = categories;
         _apiUrl = apiUrl;
-        _httpClient = httpClient;
-        _logger = logger;
+        _mediaInfoCache = mediaInfoCache;
     }
 
     public IList<ReleaseInfo> ParseResponse(IndexerResponse indexerResponse)
@@ -356,18 +480,31 @@ public class MTeamTpParser : IParseIndexerResponse
             return releaseInfos;
         }
 
-        foreach (var torrent in jsonResponse.Data.Torrents)
+        var torrents = jsonResponse.Data.Torrents.ToList();
+        var enrichmentLimit = Math.Max(0, _settings.MediaInfoEnrichmentLimit);
+        var pendingMediaInfoCount = 0;
+
+        foreach (var torrent in torrents)
         {
             var torrentId = int.Parse(torrent.Id);
             var infoUrl = $"{_settings.BaseUrl.TrimEnd('/')}/detail/{torrentId}";
+            var cachedMediaInfo = _mediaInfoCache.Find($"{_apiUrl}:{torrentId}");
+
+            if (torrent.MediaInfo.IsNullOrWhiteSpace() && cachedMediaInfo.IsNotNullOrWhiteSpace())
+            {
+                torrent.MediaInfo = cachedMediaInfo;
+            }
+
             var audioInfo = ParseAudioInfo(torrent);
             var subtitleLanguages = ParseSubtitleLanguages(torrent);
+            var hasMediaInfo = audioInfo.Any() || subtitleLanguages.Any();
+            var shouldRequestMediaInfo = !hasMediaInfo &&
+                                         enrichmentLimit > 0 &&
+                                         pendingMediaInfoCount < enrichmentLimit;
 
-            if (audioInfo.Empty() && subtitleLanguages.Empty() && torrent.MediaInfo.IsNullOrWhiteSpace())
+            if (shouldRequestMediaInfo)
             {
-                torrent.MediaInfo = FetchMediaInfo(torrentId);
-                audioInfo = ParseAudioInfo(torrent);
-                subtitleLanguages = ParseSubtitleLanguages(torrent);
+                pendingMediaInfoCount++;
             }
 
             var release = new TorrentInfo
@@ -406,7 +543,9 @@ public class MTeamTpParser : IParseIndexerResponse
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList(),
                 Subs = subtitleLanguages,
-                AudioInfo = audioInfo
+                AudioInfo = audioInfo,
+                MediaInfoId = torrent.Id,
+                MediaInfoStatus = hasMediaInfo ? "available" : shouldRequestMediaInfo ? "pending" : null
             };
 
             if (torrent.Status?.CreatedDate != null &&
@@ -432,82 +571,6 @@ public class MTeamTpParser : IParseIndexerResponse
         return url.FullUri;
     }
 
-    private string FetchMediaInfo(int torrentId)
-    {
-        if (_skipMediaInfoRequests)
-        {
-            return null;
-        }
-
-        var request = new HttpRequestBuilder(_apiUrl)
-            .Resource("/api/torrent/mediaInfo")
-            .AddQueryParam("id", torrentId)
-            .SetHeader("x-api-key", _settings.ApiKey)
-            .Accept(HttpAccept.Json)
-            .Post()
-            .Build();
-
-        request.Headers.UserAgent = MTeamTp.UserAgent;
-
-        var mediaInfoIndexerRequest = new IndexerRequest(request);
-
-        try
-        {
-            var mediaInfoResponse = new IndexerResponse(mediaInfoIndexerRequest, _httpClient.ExecuteProxied(mediaInfoIndexerRequest.HttpRequest, _definition));
-
-            if (mediaInfoResponse.HttpResponse.StatusCode == HttpStatusCode.TooManyRequests)
-            {
-                _skipMediaInfoRequests = true;
-                _logger.Warn("M-Team mediaInfo request was rate limited; skipping mediaInfo enrichment for the remaining results in this response.");
-                return null;
-            }
-
-            if (mediaInfoResponse.HttpResponse.HasHttpError)
-            {
-                _logger.Debug("M-Team mediaInfo request for torrent {0} failed with status {1}", torrentId, mediaInfoResponse.HttpResponse.StatusCode);
-                return null;
-            }
-
-            if (mediaInfoResponse.HttpResponse.Headers.ContentType?.Contains(HttpAccept.Json.Value) != true)
-            {
-                _logger.Debug("M-Team mediaInfo request for torrent {0} returned unexpected content type {1}", torrentId, mediaInfoResponse.HttpResponse.Headers.ContentType);
-                return null;
-            }
-
-            if (!STJson.TryDeserialize<MTeamTpApiMediaInfoResponse>(mediaInfoResponse.Content, out var jsonResponse))
-            {
-                _logger.Debug("M-Team mediaInfo request for torrent {0} returned invalid JSON", torrentId);
-                return null;
-            }
-
-            if (jsonResponse?.Message.IsNotNullOrWhiteSpace() == true &&
-                jsonResponse.Message.ToUpperInvariant() != "SUCCESS")
-            {
-                _logger.Debug("M-Team mediaInfo request for torrent {0} failed with API message: {1}", torrentId, jsonResponse.Message);
-                return null;
-            }
-
-            return jsonResponse?.Data;
-        }
-        catch (HttpException ex)
-        {
-            if (ex.Response?.StatusCode == HttpStatusCode.TooManyRequests)
-            {
-                _skipMediaInfoRequests = true;
-                _logger.Warn("M-Team mediaInfo request was rate limited; skipping mediaInfo enrichment for the remaining results in this response.");
-                return null;
-            }
-
-            _logger.Debug(ex, "M-Team mediaInfo request for torrent {0} failed", torrentId);
-            return null;
-        }
-        catch (Exception ex)
-        {
-            _logger.Debug(ex, "M-Team mediaInfo request for torrent {0} failed", torrentId);
-            return null;
-        }
-    }
-
     private static string CleanTitle(string title)
     {
         title = Regex.Replace(title, @"\s+", " ", RegexOptions.Compiled);
@@ -515,7 +578,7 @@ public class MTeamTpParser : IParseIndexerResponse
         return title.Trim();
     }
 
-    private static List<ReleaseAudioInfo> ParseAudioInfo(MTeamTpApiTorrent torrent)
+    internal static List<ReleaseAudioInfo> ParseAudioInfo(MTeamTpApiTorrent torrent)
     {
         var audioInfo = new List<ReleaseAudioInfo>();
 
@@ -537,7 +600,7 @@ public class MTeamTpParser : IParseIndexerResponse
             .ToList();
     }
 
-    private static List<string> ParseSubtitleLanguages(MTeamTpApiTorrent torrent)
+    internal static List<string> ParseSubtitleLanguages(MTeamTpApiTorrent torrent)
     {
         var subtitleLanguages = new List<string>();
 
@@ -1229,6 +1292,9 @@ public class MTeamTpSettings : NoAuthTorrentBaseSettings
 
     [FieldDefinition(3, Label = "IndexerSettingsFreeleechOnly", Type = FieldType.Checkbox, HelpText = "IndexerMTeamTpSettingsFreeleechOnlyHelpText")]
     public bool FreeleechOnly { get; set; }
+
+    [FieldDefinition(4, Label = "IndexerMTeamTpSettingsMediaInfoEnrichmentLimit", Type = FieldType.Number, HelpText = "IndexerMTeamTpSettingsMediaInfoEnrichmentLimitHelpText", Advanced = true)]
+    public int MediaInfoEnrichmentLimit { get; set; } = 100;
 
     public override NzbDroneValidationResult Validate()
     {

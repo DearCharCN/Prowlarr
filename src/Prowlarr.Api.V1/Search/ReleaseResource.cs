@@ -37,6 +37,7 @@ namespace Prowlarr.Api.V1.Search
         public ICollection<string> Languages { get; set; }
         public ICollection<string> Subs { get; set; }
         public ICollection<ReleaseAudioInfo> AudioInfo { get; set; }
+        public string MediaInfoStatus { get; set; }
         public ICollection<IndexerCategory> Categories { get; set; }
 
         public string MagnetUrl { get; set; }
@@ -101,6 +102,7 @@ namespace Prowlarr.Api.V1.Search
                 Languages = releaseInfo.Languages,
                 Subs = releaseInfo.Subs,
                 AudioInfo = releaseInfo.AudioInfo,
+                MediaInfoStatus = releaseInfo.MediaInfoStatus,
 
                 //ReleaseWeight
                 MagnetUrl = torrentInfo.MagnetUrl,
@@ -146,8 +148,19 @@ namespace Prowlarr.Api.V1.Search
             model.Languages = resource.Languages ?? new List<string>();
             model.Subs = resource.Subs ?? new List<string>();
             model.AudioInfo = resource.AudioInfo ?? new List<ReleaseAudioInfo>();
+            model.MediaInfoStatus = resource.MediaInfoStatus;
 
             return model;
         }
+    }
+
+    public class ReleaseMediaInfoResource
+    {
+        public string Guid { get; set; }
+        public int IndexerId { get; set; }
+        public ICollection<string> Languages { get; set; }
+        public ICollection<string> Subs { get; set; }
+        public ICollection<ReleaseAudioInfo> AudioInfo { get; set; }
+        public string MediaInfoStatus { get; set; }
     }
 }

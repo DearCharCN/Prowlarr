@@ -391,6 +391,8 @@
   "IndexerLongTermStatusUnavailableHealthCheckMessage": "Indexers unavailable due to failures for more than 6 hours: {indexerNames}",
   "IndexerMTeamTpSettingsApiKeyHelpText": "API Key from the Site (Found in User Control Panel => Security => Laboratory)",
   "IndexerMTeamTpSettingsFreeleechOnlyHelpText": "Search freeleech releases only",
+  "IndexerMTeamTpSettingsMediaInfoEnrichmentLimit": "MediaInfo Enrichment Limit",
+  "IndexerMTeamTpSettingsMediaInfoEnrichmentLimitHelpText": "Maximum number of search results to enrich with per-track MediaInfo. Successful MediaInfo responses are cached to speed up repeated searches. Set to 0 to disable enrichment.",
   "IndexerName": "Indexer Name",
   "IndexerNebulanceSettingsApiKeyHelpText": "API Key from User Settings > Api Keys. Key must have List and Download permissions",
   "IndexerNewznabSettingsAdditionalParametersHelpText": "Additional Newznab parameters",

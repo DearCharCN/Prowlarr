@@ -753,6 +753,8 @@
     "IndexerBeyondHDSettingsLimitedOnlyHelpText": "仅限免费搜索（有限UL）",
     "IndexerGazelleGamesSettingsFreeleechOnlyHelpText": "只搜索免费发布",
     "IndexerMTeamTpSettingsFreeleechOnlyHelpText": "只搜索免费发布",
+    "IndexerMTeamTpSettingsMediaInfoEnrichmentLimit": "MediaInfo 补充上限",
+    "IndexerMTeamTpSettingsMediaInfoEnrichmentLimitHelpText": "最多为多少条搜索结果补充逐轨 MediaInfo。成功获取的 MediaInfo 会缓存，以加速重复搜索。设为 0 可禁用补充。",
     "IndexerIPTorrentsSettingsFreeleechOnlyHelpText": "只搜索免费发布",
     "IndexerHDBitsSettingsUsernameHelpText": "网站用户名",
     "IndexerPassThePopcornSettingsFreeleechOnlyHelpText": "只搜索免费发布",

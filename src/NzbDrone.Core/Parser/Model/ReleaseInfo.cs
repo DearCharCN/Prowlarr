@@ -59,6 +59,8 @@ namespace NzbDrone.Core.Parser.Model
         public ICollection<string> Languages { get; set; }
         public ICollection<string> Subs { get; set; }
         public ICollection<ReleaseAudioInfo> AudioInfo { get; set; }
+        public string MediaInfoId { get; set; }
+        public string MediaInfoStatus { get; set; }
         public ICollection<IndexerCategory> Categories { get; set; }
         public HashSet<IndexerFlag> IndexerFlags { get; set; }
 

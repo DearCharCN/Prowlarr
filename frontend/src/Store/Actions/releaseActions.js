@@ -9,8 +9,7 @@ import createAjaxRequest from 'Utilities/createAjaxRequest';
 import getSectionState from 'Utilities/State/getSectionState';
 import updateSectionState from 'Utilities/State/updateSectionState';
 import translate from 'Utilities/String/translate';
-import { set } from './baseActions';
-import createFetchHandler from './Creators/createFetchHandler';
+import { set, update, updateItem } from './baseActions';
 import createHandleActions from './Creators/createHandleActions';
 import createSetClientSideCollectionFilterReducer from './Creators/Reducers/createSetClientSideCollectionFilterReducer';
 import createSetClientSideCollectionSortReducer from './Creators/Reducers/createSetClientSideCollectionSortReducer';
@@ -22,6 +21,10 @@ import createSetTableOptionReducer from './Creators/Reducers/createSetTableOptio
 export const section = 'releases';
 
 let abortCurrentRequest = null;
+let mediaInfoAbortRequests = [];
+let mediaInfoSearchId = 0;
+
+const mediaInfoConcurrency = 4;
 
 //
 // State
@@ -113,13 +116,13 @@ export const defaultState = {
     {
       name: 'languages',
       label: () => translate('Audio'),
-      isSortable: true,
+      isSortable: false,
       isVisible: true
     },
     {
       name: 'subs',
       label: () => translate('Subtitles'),
-      isSortable: true,
+      isSortable: false,
       isVisible: true
     },
     {
@@ -296,8 +299,6 @@ export const setSearchDefault = createAction(SET_SEARCH_DEFAULT);
 //
 // Helpers
 
-const fetchReleasesHelper = createFetchHandler(section, '/search');
-
 function getListSummary(values = []) {
   return values.filter(Boolean).join(', ');
 }
@@ -324,15 +325,168 @@ function getAudioSummary(item) {
   return getListSummary(languages);
 }
 
+function normalizeMediaInfoColumns(state) {
+  const releaseState = getSectionState(state, section);
+  const normalizedColumns = releaseState.columns.map((column) => {
+    if (column.name === 'languages' || column.name === 'subs') {
+      return {
+        ...column,
+        isSortable: false
+      };
+    }
+
+    return column;
+  });
+
+  const sortState = releaseState.sortKey === 'languages' || releaseState.sortKey === 'subs' ?
+    {
+      sortKey: defaultState.sortKey,
+      sortDirection: defaultState.sortDirection,
+      secondarySortKey: defaultState.secondarySortKey,
+      secondarySortDirection: defaultState.secondarySortDirection
+    } :
+    {};
+
+  return {
+    columns: normalizedColumns,
+    ...sortState
+  };
+}
+
+function abortMediaInfoRequests() {
+  mediaInfoSearchId++;
+  mediaInfoAbortRequests.forEach((abortRequest) => abortRequest());
+  mediaInfoAbortRequests = [];
+}
+
+function removeMediaInfoAbortRequest(abortRequest) {
+  mediaInfoAbortRequests = mediaInfoAbortRequests.filter((request) => {
+    return request !== abortRequest;
+  });
+}
+
+function fetchReleaseMediaInfo(releases, dispatch) {
+  const pendingReleases = releases.filter((release) => {
+    return release.mediaInfoStatus === 'pending';
+  });
+
+  if (!pendingReleases.length) {
+    return;
+  }
+
+  const searchId = mediaInfoSearchId;
+  const queue = [...pendingReleases];
+  let activeRequests = 0;
+
+  function startNext() {
+    if (searchId !== mediaInfoSearchId) {
+      return;
+    }
+
+    while (activeRequests < mediaInfoConcurrency && queue.length) {
+      const {
+        guid,
+        indexerId
+      } = queue.shift();
+
+      activeRequests++;
+
+      const {
+        request,
+        abortRequest
+      } = createAjaxRequest({
+        url: '/search/mediaInfo',
+        method: 'POST',
+        contentType: 'application/json',
+        data: JSON.stringify({ guid, indexerId })
+      });
+
+      mediaInfoAbortRequests.push(abortRequest);
+
+      request.done((data) => {
+        if (searchId === mediaInfoSearchId) {
+          dispatch(updateRelease(data));
+        }
+      });
+
+      request.fail((xhr) => {
+        if (searchId === mediaInfoSearchId && !xhr.aborted) {
+          dispatch(updateRelease({
+            guid,
+            mediaInfoStatus: 'failed'
+          }));
+        }
+      });
+
+      request.always(() => {
+        activeRequests--;
+        removeMediaInfoAbortRequest(abortRequest);
+        startNext();
+      });
+    }
+  }
+
+  startNext();
+}
+
 //
 // Action Handlers
 
 export const actionHandlers = handleThunks({
 
   [FETCH_RELEASES]: function(getState, payload, dispatch) {
-    const abortRequest = fetchReleasesHelper(getState, payload, dispatch);
+    abortMediaInfoRequests();
 
-    abortCurrentRequest = abortRequest;
+    dispatch(set({
+      section,
+      isFetching: true,
+      ...normalizeMediaInfoColumns(getState())
+    }));
+
+    const {
+      id,
+      ...otherPayload
+    } = payload;
+
+    const {
+      request,
+      abortRequest
+    } = createAjaxRequest({
+      url: id == null ? '/search' : `/search/${id}`,
+      data: otherPayload,
+      traditional: true
+    });
+
+    request.done((data) => {
+      dispatch(batchActions([
+        id == null ? update({ section, data }) : updateItem({ section, ...data }),
+
+        set({
+          section,
+          isFetching: false,
+          isPopulated: true,
+          error: null
+        })
+      ]));
+
+      if (id == null) {
+        fetchReleaseMediaInfo(data, dispatch);
+      }
+    });
+
+    request.fail((xhr) => {
+      dispatch(set({
+        section,
+        isFetching: false,
+        isPopulated: false,
+        error: xhr.aborted ? null : xhr
+      }));
+    });
+
+    abortCurrentRequest = function() {
+      abortRequest();
+      abortMediaInfoRequests();
+    };
   },
 
   [CANCEL_FETCH_RELEASES]: function(getState, payload, dispatch) {

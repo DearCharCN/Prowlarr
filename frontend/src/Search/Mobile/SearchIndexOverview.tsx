@@ -6,6 +6,7 @@ import Label from 'Components/Label';
 import IconButton from 'Components/Link/IconButton';
 import Link from 'Components/Link/Link';
 import SpinnerIconButton from 'Components/Link/SpinnerIconButton';
+import SpinnerIcon from 'Components/SpinnerIcon';
 import DownloadProtocol from 'DownloadClient/DownloadProtocol';
 import { icons, kinds } from 'Helpers/Props';
 import ProtocolLabel from 'Indexer/Index/Table/ProtocolLabel';
@@ -99,6 +100,7 @@ interface SearchIndexOverviewProps {
   languages: string[];
   subs: string[];
   audioInfo: ReleaseAudioInfo[];
+  mediaInfoStatus?: string;
   isGrabbing: boolean;
   isGrabbed: boolean;
   grabError?: string;
@@ -131,6 +133,7 @@ function SearchIndexOverview(props: SearchIndexOverviewProps) {
     languages = [],
     subs = [],
     audioInfo = [],
+    mediaInfoStatus,
     isGrabbing = false,
     isGrabbed = false,
     grabError,
@@ -150,6 +153,7 @@ function SearchIndexOverview(props: SearchIndexOverviewProps) {
   const subtitleDetails = getSubtitleDetailItems(subs);
   const audioDisplayText = getAudioDisplayText(languages, audioInfo);
   const subtitleDisplayText = getSubtitleDisplayText(subs);
+  const isMediaInfoPending = mediaInfoStatus === 'pending';
 
   const onGrabPressWrapper = useCallback(() => {
     onGrabPress({
@@ -261,27 +265,47 @@ function SearchIndexOverview(props: SearchIndexOverviewProps) {
                 : null}
             </div>
 
-            {audioDetails.length || subtitleDetails.length ? (
+            {audioDetails.length || subtitleDetails.length || isMediaInfoPending ? (
               <div className={styles.mediaRow}>
-                {audioDetails.length ? (
-                  <span>
+                {audioDetails.length || isMediaInfoPending ? (
+                  <span className={styles.mediaItem}>
                     {`${translate('Audio')}: `}
-                    <MediaInfoDisplay
-                      title={translate('Audio')}
-                      value={audioDisplayText}
-                      details={audioDetails}
-                    />
+                    {audioDetails.length ? (
+                      <MediaInfoDisplay
+                        title={translate('Audio')}
+                        value={audioDisplayText}
+                        details={audioDetails}
+                      />
+                    ) : null}
+
+                    {isMediaInfoPending ? (
+                      <SpinnerIcon
+                        className={styles.mediaLoadingIcon}
+                        name={icons.SPINNER}
+                        isSpinning={true}
+                      />
+                    ) : null}
                   </span>
                 ) : null}
 
-                {subtitleDetails.length ? (
-                  <span>
+                {subtitleDetails.length || isMediaInfoPending ? (
+                  <span className={styles.mediaItem}>
                     {`${translate('Subtitles')}: `}
-                    <MediaInfoDisplay
-                      title={translate('Subtitles')}
-                      value={subtitleDisplayText}
-                      details={subtitleDetails}
-                    />
+                    {subtitleDetails.length ? (
+                      <MediaInfoDisplay
+                        title={translate('Subtitles')}
+                        value={subtitleDisplayText}
+                        details={subtitleDetails}
+                      />
+                    ) : null}
+
+                    {isMediaInfoPending ? (
+                      <SpinnerIcon
+                        className={styles.mediaLoadingIcon}
+                        name={icons.SPINNER}
+                        isSpinning={true}
+                      />
+                    ) : null}
                   </span>
                 ) : null}
               </div>

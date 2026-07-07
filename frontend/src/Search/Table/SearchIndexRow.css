@@ -53,6 +53,20 @@
   white-space: nowrap;
 }
 
+.mediaCellContent {
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  max-width: 100%;
+  min-height: 16px;
+}
+
+.mediaLoadingIcon {
+  flex: 0 0 auto;
+  margin-left: 4px;
+  color: var(--disabledColor);
+}
+
 .actions {
   composes: cell;
 

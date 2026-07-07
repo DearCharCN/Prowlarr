@@ -45,6 +45,18 @@ $hoverScale: 1.05;
   }
 }
 
+.mediaItem {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 16px;
+}
+
+.mediaLoadingIcon {
+  flex: 0 0 auto;
+  margin-left: 4px;
+}
+
 .title {
   overflow: hidden;
   width: 85%;

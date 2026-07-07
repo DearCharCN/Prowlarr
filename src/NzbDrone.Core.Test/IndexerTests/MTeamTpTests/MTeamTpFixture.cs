@@ -1,9 +1,11 @@
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Moq;
 using NUnit.Framework;
+using NzbDrone.Common.Cache;
 using NzbDrone.Common.Http;
 using NzbDrone.Core.Indexers;
 using NzbDrone.Core.Indexers.Definitions;
@@ -20,6 +22,8 @@ namespace NzbDrone.Core.Test.IndexerTests.MTeamTpTests
         [SetUp]
         public void Setup()
         {
+            Mocker.SetConstant<ICacheManager>(new CacheManager());
+
             Subject.Definition = new IndexerDefinition
             {
                 Name = "M-Team - TP",
@@ -247,7 +251,7 @@ namespace NzbDrone.Core.Test.IndexerTests.MTeamTpTests
         }
 
         [Test]
-        public async Task should_fetch_media_info_when_search_response_has_no_track_metadata()
+        public async Task should_mark_media_info_pending_when_search_response_has_no_track_metadata()
         {
             const string response = """
                                     {
@@ -298,6 +302,17 @@ namespace NzbDrone.Core.Test.IndexerTests.MTeamTpTests
 
             var torrentInfo = releases[0] as TorrentInfo;
 
+            torrentInfo.MediaInfoId.Should().Be("12345");
+            torrentInfo.MediaInfoStatus.Should().Be("pending");
+            torrentInfo.Languages.Should().BeEmpty();
+            torrentInfo.Subs.Should().BeEmpty();
+            torrentInfo.AudioInfo.Should().BeEmpty();
+
+            Mocker.GetMock<IIndexerHttpClient>()
+                .Verify(o => o.ExecuteProxied(It.Is<HttpRequest>(v => v.Method == HttpMethod.Post && v.Url.FullUri.Contains("/api/torrent/mediaInfo") && v.Url.FullUri.Contains("id=12345")), Subject.Definition), Times.Never);
+
+            Subject.EnrichReleaseMediaInfo(torrentInfo);
+
             torrentInfo.Languages.Should().BeEquivalentTo("English", "Chinese");
             torrentInfo.Subs.Should().BeEquivalentTo("English", "Chinese");
             torrentInfo.AudioInfo.Should().BeEquivalentTo(new[]
@@ -305,9 +320,79 @@ namespace NzbDrone.Core.Test.IndexerTests.MTeamTpTests
                 new ReleaseAudioInfo { Language = "English", Specification = "TrueHD 7.1" },
                 new ReleaseAudioInfo { Language = "Chinese", Specification = "DDP 5.1" }
             });
+            torrentInfo.MediaInfoStatus.Should().Be("available");
+
+            var cachedTorrentInfo = new TorrentInfo { MediaInfoId = "12345" };
+
+            Subject.EnrichReleaseMediaInfo(cachedTorrentInfo);
+
+            cachedTorrentInfo.AudioInfo.Should().BeEquivalentTo(new[]
+            {
+                new ReleaseAudioInfo { Language = "English", Specification = "TrueHD 7.1" },
+                new ReleaseAudioInfo { Language = "Chinese", Specification = "DDP 5.1" }
+            });
 
             Mocker.GetMock<IIndexerHttpClient>()
                 .Verify(o => o.ExecuteProxied(It.Is<HttpRequest>(v => v.Method == HttpMethod.Post && v.Url.FullUri.Contains("/api/torrent/mediaInfo") && v.Url.FullUri.Contains("id=12345")), Subject.Definition), Times.Once);
+        }
+
+        [Test]
+        public async Task should_limit_pending_media_info_rows()
+        {
+            ((MTeamTpSettings)Subject.Definition.Settings).MediaInfoEnrichmentLimit = 20;
+
+            var torrents = string.Join(",", Enumerable.Range(1, 25).Select(i => $$"""
+                                                                                  {
+                                                                                    "id": "{{i}}",
+                                                                                    "name": "Movie {{i}} 2026 2160p BluRay REMUX HEVC",
+                                                                                    "smallDescr": "Test release",
+                                                                                    "category": "421",
+                                                                                    "numfiles": "1",
+                                                                                    "size": "123456789",
+                                                                                    "status": {
+                                                                                      "createdDate": "2026-07-03 12:30:00",
+                                                                                      "discount": "FREE",
+                                                                                      "timesCompleted": "9",
+                                                                                      "seeders": "7",
+                                                                                      "leechers": "2"
+                                                                                    }
+                                                                                  }
+                                                                                  """));
+
+            var response = $$"""
+                             {
+                               "message": "SUCCESS",
+                               "data": {
+                                 "data": [
+                                   {{torrents}}
+                                 ]
+                               }
+                             }
+                             """;
+
+            const string mediaInfoResponse = """
+                                             {
+                                               "message": "SUCCESS",
+                                               "data": "General\r\n\r\nAudio #1\r\nFormat                                   : MLP FBA\r\nCommercial name                          : Dolby TrueHD\r\nChannel(s)                               : 8 channels\r\nLanguage                                 : English\r\n\r\nText #1\r\nFormat                                   : PGS\r\nLanguage                                 : English\r\n"
+                                             }
+                                             """;
+
+            Mocker.GetMock<IIndexerHttpClient>()
+                .Setup(o => o.ExecuteProxiedAsync(It.Is<HttpRequest>(v => v.Method == HttpMethod.Post && v.Url.FullUri.Contains("/api/torrent/search")), Subject.Definition))
+                .Returns<HttpRequest, ProviderDefinition>((r, d) => Task.FromResult(new HttpResponse(r, new HttpHeader { { "Content-Type", "application/json" } }, new CookieCollection(), response)));
+
+            Mocker.GetMock<IIndexerHttpClient>()
+                .Setup(o => o.ExecuteProxied(It.Is<HttpRequest>(v => v.Method == HttpMethod.Post && v.Url.FullUri.Contains("/api/torrent/mediaInfo")), Subject.Definition))
+                .Returns<HttpRequest, ProviderDefinition>((r, d) => new HttpResponse(r, new HttpHeader { { "Content-Type", "application/json" } }, new CookieCollection(), mediaInfoResponse));
+
+            var releases = (await Subject.Fetch(new MovieSearchCriteria { Categories = new[] { 2000 } })).Releases;
+
+            releases.Should().HaveCount(25);
+            releases.Cast<TorrentInfo>().Count(x => x.MediaInfoStatus == "pending").Should().Be(20);
+            releases.Cast<TorrentInfo>().Should().OnlyContain(x => !x.AudioInfo.Any());
+
+            Mocker.GetMock<IIndexerHttpClient>()
+                .Verify(o => o.ExecuteProxied(It.Is<HttpRequest>(v => v.Method == HttpMethod.Post && v.Url.FullUri.Contains("/api/torrent/mediaInfo")), Subject.Definition), Times.Never);
         }
     }
 }

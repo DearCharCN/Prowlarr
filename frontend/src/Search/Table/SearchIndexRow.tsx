@@ -4,6 +4,7 @@ import Icon from 'Components/Icon';
 import IconButton from 'Components/Link/IconButton';
 import Link from 'Components/Link/Link';
 import SpinnerIconButton from 'Components/Link/SpinnerIconButton';
+import SpinnerIcon from 'Components/SpinnerIcon';
 import VirtualTableRowCell from 'Components/Table/Cells/VirtualTableRowCell';
 import VirtualTableSelectCell from 'Components/Table/Cells/VirtualTableSelectCell';
 import Column from 'Components/Table/Column';
@@ -104,6 +105,7 @@ interface SearchIndexRowProps {
   languages: string[];
   subs: string[];
   audioInfo: ReleaseAudioInfo[];
+  mediaInfoStatus?: string;
   isGrabbing: boolean;
   isGrabbed: boolean;
   grabError?: string;
@@ -145,6 +147,7 @@ function SearchIndexRow(props: SearchIndexRowProps) {
     languages = [],
     subs = [],
     audioInfo = [],
+    mediaInfoStatus,
     isGrabbing = false,
     isGrabbed = false,
     grabError,
@@ -166,6 +169,7 @@ function SearchIndexRow(props: SearchIndexRowProps) {
   const subtitleDetails = getSubtitleDetailItems(subs);
   const audioDisplayText = getAudioDisplayText(languages, audioInfo);
   const subtitleDisplayText = getSubtitleDisplayText(subs);
+  const isMediaInfoPending = mediaInfoStatus === 'pending';
 
   const onGrabPressWrapper = useCallback(() => {
     onGrabPress({
@@ -296,13 +300,23 @@ function SearchIndexRow(props: SearchIndexRowProps) {
         if (name === 'languages') {
           return (
             <VirtualTableRowCell key={name} className={styles[name]}>
-              <MediaInfoDisplay
-                className={styles.mediaText}
-                title={translate('Audio')}
-                value={audioDisplayText}
-                details={audioDetails}
-                position={tooltipPositions.LEFT}
-              />
+              <span className={styles.mediaCellContent}>
+                <MediaInfoDisplay
+                  className={styles.mediaText}
+                  title={translate('Audio')}
+                  value={audioDisplayText}
+                  details={audioDetails}
+                  position={tooltipPositions.LEFT}
+                />
+
+                {isMediaInfoPending ? (
+                  <SpinnerIcon
+                    className={styles.mediaLoadingIcon}
+                    name={icons.SPINNER}
+                    isSpinning={true}
+                  />
+                ) : null}
+              </span>
             </VirtualTableRowCell>
           );
         }
@@ -310,13 +324,23 @@ function SearchIndexRow(props: SearchIndexRowProps) {
         if (name === 'subs') {
           return (
             <VirtualTableRowCell key={name} className={styles[name]}>
-              <MediaInfoDisplay
-                className={styles.mediaText}
-                title={translate('Subtitles')}
-                value={subtitleDisplayText}
-                details={subtitleDetails}
-                position={tooltipPositions.LEFT}
-              />
+              <span className={styles.mediaCellContent}>
+                <MediaInfoDisplay
+                  className={styles.mediaText}
+                  title={translate('Subtitles')}
+                  value={subtitleDisplayText}
+                  details={subtitleDetails}
+                  position={tooltipPositions.LEFT}
+                />
+
+                {isMediaInfoPending ? (
+                  <SpinnerIcon
+                    className={styles.mediaLoadingIcon}
+                    name={icons.SPINNER}
+                    isSpinning={true}
+                  />
+                ) : null}
+              </span>
             </VirtualTableRowCell>
           );
         }

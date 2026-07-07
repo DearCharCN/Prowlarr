@@ -144,6 +144,49 @@ namespace Prowlarr.Api.V1.Search
             return Ok(grabbedReleases);
         }
 
+        [HttpPost("mediaInfo")]
+        [Consumes("application/json")]
+        [Produces("application/json")]
+        public ActionResult<ReleaseMediaInfoResource> GetReleaseMediaInfo([FromBody] ReleaseMediaInfoResource release)
+        {
+            if (release == null || release.Guid.IsNullOrWhiteSpace() || release.IndexerId <= 0)
+            {
+                throw new NzbDroneClientException(HttpStatusCode.BadRequest, "Invalid release mediaInfo request");
+            }
+
+            var releaseInfo = _remoteReleaseCache.Find(GetCacheKey(release.IndexerId, release.Guid));
+
+            if (releaseInfo == null)
+            {
+                _logger.Debug("Couldn't find requested release mediaInfo source in cache, cache timeout probably expired.");
+
+                throw new NzbDroneClientException(HttpStatusCode.NotFound, "Couldn't find requested release in cache, try searching again");
+            }
+
+            var indexerDef = _indexerFactory.Get(release.IndexerId);
+            var indexer = _indexerFactory.GetInstance(indexerDef);
+
+            if (indexer is IIndexerMediaInfoEnricher mediaInfoEnricher)
+            {
+                releaseInfo = mediaInfoEnricher.EnrichReleaseMediaInfo(releaseInfo);
+                _remoteReleaseCache.Set(GetCacheKey(release.IndexerId, release.Guid), releaseInfo, TimeSpan.FromMinutes(30));
+            }
+            else if (releaseInfo.MediaInfoStatus == "pending")
+            {
+                releaseInfo.MediaInfoStatus = "unavailable";
+            }
+
+            return Ok(new ReleaseMediaInfoResource
+            {
+                Guid = releaseInfo.Guid,
+                IndexerId = releaseInfo.IndexerId,
+                Languages = releaseInfo.Languages,
+                Subs = releaseInfo.Subs,
+                AudioInfo = releaseInfo.AudioInfo,
+                MediaInfoStatus = releaseInfo.MediaInfoStatus
+            });
+        }
+
         [HttpGet]
         [Produces("application/json")]
         public Task<List<ReleaseResource>> GetAll([FromQuery] SearchResource payload)
@@ -208,7 +251,12 @@ namespace Prowlarr.Api.V1.Search
 
         private string GetCacheKey(ReleaseResource resource)
         {
-            return string.Concat(resource.IndexerId, "_", resource.Guid);
+            return GetCacheKey(resource.IndexerId, resource.Guid);
+        }
+
+        private string GetCacheKey(int indexerId, string guid)
+        {
+            return string.Concat(indexerId, "_", guid);
         }
     }
 }

@@ -2,6 +2,7 @@ using System;
 using System.Text;
 using System.Threading.Tasks;
 using NzbDrone.Core.IndexerSearch.Definitions;
+using NzbDrone.Core.Parser.Model;
 using NzbDrone.Core.ThingiProvider;
 
 namespace NzbDrone.Core.Indexers
@@ -32,5 +33,10 @@ namespace NzbDrone.Core.Indexers
         bool IsObsolete();
 
         IndexerCapabilities GetCapabilities();
+    }
+
+    public interface IIndexerMediaInfoEnricher
+    {
+        ReleaseInfo EnrichReleaseMediaInfo(ReleaseInfo releaseInfo);
     }
 }

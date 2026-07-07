@@ -23,7 +23,9 @@ let abortCurrentRequest = null;
 let mediaInfoAbortRequests = [];
 let mediaInfoSearchId = 0;
 
-const mediaInfoConcurrency = 4;
+const mediaInfoConcurrency = 1;
+const mediaInfoRetryDelay = 15000;
+const mediaInfoMaxRetries = 3;
 const mediaInfoSortKeys = ['languages', 'subs'];
 
 //
@@ -209,6 +211,12 @@ export const defaultState = {
       return predicate(getListSummary(item.subs), filterValue);
     },
 
+    mediaInfoStatus: function(item, filterValue, type) {
+      const predicate = filterTypePredicates[type];
+
+      return predicate(getMediaInfoStatusSummary(item), filterValue);
+    },
+
     peers: function(item, filterValue, type) {
       const predicate = filterTypePredicates[type];
 
@@ -277,6 +285,11 @@ export const defaultState = {
     {
       name: 'subs',
       label: () => translate('Subtitles'),
+      type: filterBuilderTypes.STRING
+    },
+    {
+      name: 'mediaInfoStatus',
+      label: () => translate('AdditionalData'),
       type: filterBuilderTypes.STRING
     }
   ],
@@ -351,6 +364,18 @@ function getAudioSummary(item) {
   return getListSummary(languages);
 }
 
+function getMediaInfoStatusSummary(item) {
+  if (item.mediaInfoStatus) {
+    return item.mediaInfoStatus;
+  }
+
+  if (item.mediaInfoProgressStatus) {
+    return item.mediaInfoProgressStatus;
+  }
+
+  return '';
+}
+
 function isMediaInfoSortKey(sortKey) {
   return mediaInfoSortKeys.includes(sortKey);
 }
@@ -389,9 +414,26 @@ function snapshotMediaInfoSortValues(items, sortKey) {
 }
 
 function getMediaInfoProgress(releases = []) {
-  const progressRelease = releases.find((release) => {
-    return release.mediaInfoProgressStatus;
-  });
+  const progressRelease = releases.reduce((best, release) => {
+    if (!release.mediaInfoProgressStatus) {
+      return best;
+    }
+
+    if (!best) {
+      return release;
+    }
+
+    const completed = release.mediaInfoProgressCompleted || 0;
+    const bestCompleted = best.mediaInfoProgressCompleted || 0;
+    const total = release.mediaInfoProgressTotal || 0;
+    const bestTotal = best.mediaInfoProgressTotal || 0;
+
+    if (completed !== bestCompleted) {
+      return completed > bestCompleted ? release : best;
+    }
+
+    return total >= bestTotal ? release : best;
+  }, null);
 
   if (progressRelease) {
     const total = progressRelease.mediaInfoProgressTotal || 0;
@@ -415,6 +457,25 @@ function getMediaInfoProgress(releases = []) {
     mediaInfoTotal: pendingCount,
     mediaInfoCompleted: 0
   };
+}
+
+function mergeReleaseMediaInfo(releases, payload) {
+  const index = releases.findIndex((release) => {
+    return release.guid === payload.guid;
+  });
+
+  if (index < 0) {
+    return releases;
+  }
+
+  const updatedRelease = {
+    ...releases[index],
+    ...payload
+  };
+  const updatedReleases = [...releases];
+  updatedReleases.splice(index, 1, updatedRelease);
+
+  return updatedReleases;
 }
 
 function normalizeMediaInfoColumns(state) {
@@ -447,7 +508,7 @@ function removeMediaInfoAbortRequest(abortRequest) {
   });
 }
 
-function fetchReleaseMediaInfo(releases, dispatch) {
+function fetchReleaseMediaInfo(releases, dispatch, getState) {
   const pendingReleases = releases.filter((release) => {
     return release.mediaInfoStatus === 'pending';
   });
@@ -463,6 +524,7 @@ function fetchReleaseMediaInfo(releases, dispatch) {
 
   const searchId = mediaInfoSearchId;
   const queue = [...pendingReleases];
+  const retryCounts = {};
   let activeRequests = 0;
 
   function startNext() {
@@ -493,22 +555,49 @@ function fetchReleaseMediaInfo(releases, dispatch) {
 
       request.done((data) => {
         if (searchId === mediaInfoSearchId) {
+          const releaseState = getSectionState(getState(), section);
+          const updatedReleases = mergeReleaseMediaInfo(releaseState.items, data);
+
           dispatch(batchActions([
-            updateRelease(data),
+            update({ section, data: updatedReleases }),
             set({
               section,
-              ...getMediaInfoProgress([data])
+              ...getMediaInfoProgress(updatedReleases)
             })
           ]));
+
+          if (data.mediaInfoStatus === 'pending') {
+            const retries = retryCounts[guid] || 0;
+
+            if (retries < mediaInfoMaxRetries) {
+              retryCounts[guid] = retries + 1;
+
+              setTimeout(() => {
+                if (searchId === mediaInfoSearchId) {
+                  queue.push({ guid, indexerId, mediaInfoSearchId: releaseMediaInfoSearchId });
+                  startNext();
+                }
+              }, mediaInfoRetryDelay);
+            }
+          }
         }
       });
 
       request.fail((xhr) => {
         if (searchId === mediaInfoSearchId && !xhr.aborted) {
-          dispatch(updateRelease({
+          const releaseState = getSectionState(getState(), section);
+          const updatedReleases = mergeReleaseMediaInfo(releaseState.items, {
             guid,
             mediaInfoStatus: 'failed'
-          }));
+          });
+
+          dispatch(batchActions([
+            update({ section, data: updatedReleases }),
+            set({
+              section,
+              ...getMediaInfoProgress(updatedReleases)
+            })
+          ]));
         }
       });
 
@@ -574,7 +663,7 @@ export const actionHandlers = handleThunks({
       ]));
 
       if (id == null) {
-        fetchReleaseMediaInfo(releases, dispatch);
+        fetchReleaseMediaInfo(releases, dispatch, getState);
       }
     });
 

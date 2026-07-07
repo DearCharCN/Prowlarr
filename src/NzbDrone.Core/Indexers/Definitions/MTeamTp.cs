@@ -101,11 +101,11 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>, IIndexerMediaInfoEnr
             return releaseInfo;
         }
 
-        var mediaInfo = FetchMediaInfo(torrentId);
+        var mediaInfo = FetchMediaInfo(torrentId, out var retryable);
 
         if (mediaInfo.IsNullOrWhiteSpace())
         {
-            releaseInfo.MediaInfoStatus = "unavailable";
+            releaseInfo.MediaInfoStatus = retryable ? "pending" : "unavailable";
             return releaseInfo;
         }
 
@@ -130,8 +130,10 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>, IIndexerMediaInfoEnr
         return releaseInfo;
     }
 
-    private string FetchMediaInfo(int torrentId)
+    private string FetchMediaInfo(int torrentId, out bool retryable)
     {
+        retryable = false;
+
         var apiUrl = BuildApiUrl(Settings);
         var cacheKey = $"{apiUrl}:{torrentId}";
         var cachedMediaInfo = _mediaInfoCache.Find(cacheKey);
@@ -146,7 +148,7 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>, IIndexerMediaInfoEnr
             .AddQueryParam("id", torrentId)
             .SetHeader("x-api-key", Settings.ApiKey)
             .Accept(HttpAccept.Json)
-            .WithRateLimit(1)
+            .WithRateLimit(RateLimit.TotalSeconds)
             .Post()
             .Build();
 
@@ -161,6 +163,7 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>, IIndexerMediaInfoEnr
             if (mediaInfoResponse.HttpResponse.StatusCode == HttpStatusCode.TooManyRequests)
             {
                 _logger.Warn("M-Team mediaInfo request for torrent {0} was rate limited.", torrentId);
+                retryable = true;
                 return null;
             }
 
@@ -186,6 +189,7 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>, IIndexerMediaInfoEnr
                 jsonResponse.Message.ToUpperInvariant() != "SUCCESS")
             {
                 _logger.Debug("M-Team mediaInfo request for torrent {0} failed with API message: {1}", torrentId, jsonResponse.Message);
+                retryable = IsMediaInfoRateLimitMessage(jsonResponse.Message);
                 return null;
             }
 
@@ -201,6 +205,7 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>, IIndexerMediaInfoEnr
             if (ex.Response?.StatusCode == HttpStatusCode.TooManyRequests)
             {
                 _logger.Warn("M-Team mediaInfo request for torrent {0} was rate limited.", torrentId);
+                retryable = true;
                 return null;
             }
 
@@ -212,6 +217,14 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>, IIndexerMediaInfoEnr
             _logger.Debug(ex, "M-Team mediaInfo request for torrent {0} failed", torrentId);
             return null;
         }
+    }
+
+    private static bool IsMediaInfoRateLimitMessage(string message)
+    {
+        return message.Contains("頻繁", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("频繁", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("frequent", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("rate", StringComparison.OrdinalIgnoreCase);
     }
 
     protected override Task<HttpRequest> GetDownloadRequest(Uri link)

@@ -181,7 +181,7 @@ namespace Prowlarr.Api.V1.Search
 
             var mediaInfoSearchId = release.MediaInfoSearchId.IsNullOrWhiteSpace() ? releaseInfo.MediaInfoSearchId : release.MediaInfoSearchId;
 
-            ApplyMediaInfoProgress(releaseInfo, mediaInfoSearchId, wasPending);
+            ApplyMediaInfoProgress(releaseInfo, mediaInfoSearchId, wasPending && releaseInfo.MediaInfoStatus != "pending");
             _remoteReleaseCache.Set(GetCacheKey(release.IndexerId, release.Guid), releaseInfo, TimeSpan.FromMinutes(30));
 
             return Ok(new ReleaseMediaInfoResource

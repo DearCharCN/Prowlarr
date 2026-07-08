@@ -32,6 +32,7 @@ interface Release extends ModelBase {
   subs: string[];
   audioInfo: ReleaseAudioInfo[];
   mediaInfoStatus?: string;
+  mediaInfoHandleId?: string;
   mediaInfoSearchId?: string;
   mediaInfoProgressStatus?: string;
   mediaInfoProgressCompleted?: number;

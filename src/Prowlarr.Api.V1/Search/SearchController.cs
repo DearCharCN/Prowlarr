@@ -12,6 +12,7 @@ using NzbDrone.Core.Download;
 using NzbDrone.Core.Download.Clients;
 using NzbDrone.Core.Exceptions;
 using NzbDrone.Core.Indexers;
+using NzbDrone.Core.Indexers.Definitions;
 using NzbDrone.Core.IndexerSearch;
 using NzbDrone.Core.Parser.Model;
 using NzbDrone.Core.Validation;
@@ -28,17 +29,19 @@ namespace Prowlarr.Api.V1.Search
         private readonly IDownloadService _downloadService;
         private readonly IIndexerFactory _indexerFactory;
         private readonly IDownloadMappingService _downloadMappingService;
+        private readonly IMTeamAdditionalDataScheduler _additionalDataScheduler;
         private readonly Logger _logger;
 
         private readonly ICached<ReleaseInfo> _remoteReleaseCache;
         private readonly ICached<SearchMediaInfoProgress> _mediaInfoProgressCache;
 
-        public SearchController(IReleaseSearchService releaseSearchService, IDownloadService downloadService, IIndexerFactory indexerFactory, IDownloadMappingService downloadMappingService, ICacheManager cacheManager, Logger logger)
+        public SearchController(IReleaseSearchService releaseSearchService, IDownloadService downloadService, IIndexerFactory indexerFactory, IDownloadMappingService downloadMappingService, IMTeamAdditionalDataScheduler additionalDataScheduler, ICacheManager cacheManager, Logger logger)
         {
             _releaseSearchService = releaseSearchService;
             _downloadService = downloadService;
             _indexerFactory = indexerFactory;
             _downloadMappingService = downloadMappingService;
+            _additionalDataScheduler = additionalDataScheduler;
             _logger = logger;
 
             PostValidator.RuleFor(s => s.IndexerId).ValidId();
@@ -156,33 +159,50 @@ namespace Prowlarr.Api.V1.Search
                 throw new NzbDroneClientException(HttpStatusCode.BadRequest, "Invalid release mediaInfo request");
             }
 
-            var releaseInfo = _remoteReleaseCache.Find(GetCacheKey(release.IndexerId, release.Guid));
+            var cachedReleaseInfo = _remoteReleaseCache.Find(GetCacheKey(release.IndexerId, release.Guid));
 
-            if (releaseInfo == null)
+            if (cachedReleaseInfo == null)
             {
                 _logger.Debug("Couldn't find requested release mediaInfo source in cache, cache timeout probably expired.");
 
                 throw new NzbDroneClientException(HttpStatusCode.NotFound, "Couldn't find requested release in cache, try searching again");
             }
 
+            var releaseInfo = (ReleaseInfo)cachedReleaseInfo.Clone();
+            releaseInfo.MediaInfoHandleId = release.MediaInfoHandleId;
+
+            var mediaInfoSearchId = release.MediaInfoSearchId.IsNullOrWhiteSpace() ? cachedReleaseInfo.MediaInfoSearchId : release.MediaInfoSearchId;
             var indexerDef = _indexerFactory.Get(release.IndexerId);
             var indexer = _indexerFactory.GetInstance(indexerDef);
-            var wasPending = releaseInfo.MediaInfoStatus == "pending";
+            _logger.Debug("Prowlarr mediaInfo request received: source {0}, host {1}, guid {2}, indexer {3}, existing handle {4}, search {5}, current status {6}",
+                Request.GetSource(),
+                Request.GetHostName(),
+                release.Guid,
+                release.IndexerId,
+                release.MediaInfoHandleId,
+                mediaInfoSearchId,
+                cachedReleaseInfo.MediaInfoStatus);
 
             if (indexer is IIndexerMediaInfoEnricher mediaInfoEnricher)
             {
-                releaseInfo = mediaInfoEnricher.EnrichReleaseMediaInfo(releaseInfo);
-                _remoteReleaseCache.Set(GetCacheKey(release.IndexerId, release.Guid), releaseInfo, TimeSpan.FromMinutes(30));
+                releaseInfo = mediaInfoEnricher.RequestReleaseMediaInfo(releaseInfo, release.MediaInfoHandleId, mediaInfoSearchId);
             }
             else if (releaseInfo.MediaInfoStatus == "pending")
             {
                 releaseInfo.MediaInfoStatus = "unavailable";
             }
 
-            var mediaInfoSearchId = release.MediaInfoSearchId.IsNullOrWhiteSpace() ? releaseInfo.MediaInfoSearchId : release.MediaInfoSearchId;
-
-            ApplyMediaInfoProgress(releaseInfo, mediaInfoSearchId, wasPending && releaseInfo.MediaInfoStatus != "pending");
-            _remoteReleaseCache.Set(GetCacheKey(release.IndexerId, release.Guid), releaseInfo, TimeSpan.FromMinutes(30));
+            ApplyMediaInfoProgress(releaseInfo, mediaInfoSearchId);
+            CopySharedMediaInfoState(releaseInfo, cachedReleaseInfo);
+            _remoteReleaseCache.Set(GetCacheKey(release.IndexerId, release.Guid), cachedReleaseInfo, TimeSpan.FromMinutes(30));
+            _logger.Debug("Prowlarr mediaInfo request completed: guid {0}, indexer {1}, status {2}, handle {3}, progress {4}/{5} {6}",
+                releaseInfo.Guid,
+                releaseInfo.IndexerId,
+                releaseInfo.MediaInfoStatus,
+                releaseInfo.MediaInfoHandleId,
+                releaseInfo.MediaInfoProgressCompleted,
+                releaseInfo.MediaInfoProgressTotal,
+                releaseInfo.MediaInfoProgressStatus);
 
             return Ok(new ReleaseMediaInfoResource
             {
@@ -192,11 +212,26 @@ namespace Prowlarr.Api.V1.Search
                 Subs = releaseInfo.Subs,
                 AudioInfo = releaseInfo.AudioInfo,
                 MediaInfoStatus = releaseInfo.MediaInfoStatus,
+                MediaInfoHandleId = releaseInfo.MediaInfoHandleId,
                 MediaInfoSearchId = releaseInfo.MediaInfoSearchId,
                 MediaInfoProgressStatus = releaseInfo.MediaInfoProgressStatus,
                 MediaInfoProgressCompleted = releaseInfo.MediaInfoProgressCompleted,
                 MediaInfoProgressTotal = releaseInfo.MediaInfoProgressTotal
             });
+        }
+
+        [HttpPost("mediaInfo/cancel")]
+        [Consumes("application/json")]
+        [Produces("application/json")]
+        public IActionResult CancelReleaseMediaInfo([FromBody] ReleaseMediaInfoCancelResource release)
+        {
+            _logger.Debug("Prowlarr mediaInfo cancel requested: source {0}, host {1}, handle {2}",
+                Request.GetSource(),
+                Request.GetHostName(),
+                release?.MediaInfoHandleId);
+
+            _additionalDataScheduler.Cancel(release?.MediaInfoHandleId);
+            return Ok();
         }
 
         [HttpGet]
@@ -276,12 +311,20 @@ namespace Prowlarr.Api.V1.Search
             }
 
             var pendingCount = releases.Count(x => x.MediaInfoStatus == "pending");
+            var completedReleaseKeys = new HashSet<string>(
+                releases
+                    .Where(x => x.MediaInfoStatus != "pending")
+                    .Select(GetMediaInfoProgressReleaseKey)
+                    .Where(x => x.IsNotNullOrWhiteSpace()),
+                StringComparer.OrdinalIgnoreCase);
+
             var progress = new SearchMediaInfoProgress
             {
                 Id = Guid.NewGuid().ToString("N"),
                 Status = pendingCount > 0 ? "pending" : "completed",
-                Completed = 0,
-                Total = pendingCount
+                Completed = releases.Count - pendingCount,
+                Total = releases.Count,
+                CompletedReleaseKeys = completedReleaseKeys
             };
 
             _mediaInfoProgressCache.Set(progress.Id, progress, TimeSpan.FromMinutes(30));
@@ -289,7 +332,7 @@ namespace Prowlarr.Api.V1.Search
             return progress;
         }
 
-        private void ApplyMediaInfoProgress(ReleaseInfo releaseInfo, string mediaInfoSearchId, bool completedPendingRelease)
+        private void ApplyMediaInfoProgress(ReleaseInfo releaseInfo, string mediaInfoSearchId)
         {
             if (mediaInfoSearchId.IsNullOrWhiteSpace())
             {
@@ -300,15 +343,24 @@ namespace Prowlarr.Api.V1.Search
 
             if (progress == null)
             {
+                var total = Math.Max(releaseInfo.MediaInfoProgressTotal, 1);
                 progress = new SearchMediaInfoProgress
                 {
                     Id = mediaInfoSearchId,
-                    Status = "completed",
-                    Completed = completedPendingRelease ? 1 : releaseInfo.MediaInfoProgressCompleted,
-                    Total = completedPendingRelease ? 1 : releaseInfo.MediaInfoProgressTotal
+                    Status = "pending",
+                    Completed = Math.Min(releaseInfo.MediaInfoProgressCompleted, total),
+                    Total = total,
+                    CompletedReleaseKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 };
             }
-            else if (completedPendingRelease)
+
+            progress.CompletedReleaseKeys ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            var releaseKey = GetMediaInfoProgressReleaseKey(releaseInfo);
+
+            if (releaseInfo.MediaInfoStatus != "pending" &&
+                releaseKey.IsNotNullOrWhiteSpace() &&
+                progress.CompletedReleaseKeys.Add(releaseKey))
             {
                 progress.Completed = Math.Min(progress.Completed + 1, progress.Total);
             }
@@ -316,6 +368,10 @@ namespace Prowlarr.Api.V1.Search
             if (progress.Completed >= progress.Total)
             {
                 progress.Status = "completed";
+            }
+            else
+            {
+                progress.Status = "pending";
             }
 
             _mediaInfoProgressCache.Set(progress.Id, progress, TimeSpan.FromMinutes(30));
@@ -328,6 +384,34 @@ namespace Prowlarr.Api.V1.Search
             releaseInfo.MediaInfoProgressStatus = progress.Status;
             releaseInfo.MediaInfoProgressCompleted = progress.Completed;
             releaseInfo.MediaInfoProgressTotal = progress.Total;
+        }
+
+        private static void CopySharedMediaInfoState(ReleaseInfo source, ReleaseInfo target)
+        {
+            target.Languages = source.Languages;
+            target.Subs = source.Subs;
+            target.AudioInfo = source.AudioInfo;
+            target.MediaInfoStatus = source.MediaInfoStatus;
+
+            if (target.MediaInfoSearchId.IsNotNullOrWhiteSpace() &&
+                target.MediaInfoSearchId == source.MediaInfoSearchId)
+            {
+                target.MediaInfoProgressStatus = source.MediaInfoProgressStatus;
+                target.MediaInfoProgressCompleted = source.MediaInfoProgressCompleted;
+                target.MediaInfoProgressTotal = source.MediaInfoProgressTotal;
+            }
+
+            target.MediaInfoHandleId = null;
+        }
+
+        private static string GetMediaInfoProgressReleaseKey(ReleaseInfo releaseInfo)
+        {
+            return releaseInfo == null ? null : GetMediaInfoProgressReleaseKey(releaseInfo.IndexerId, releaseInfo.Guid);
+        }
+
+        private static string GetMediaInfoProgressReleaseKey(int indexerId, string guid)
+        {
+            return guid.IsNullOrWhiteSpace() ? null : string.Concat(indexerId, "_", guid);
         }
 
         private string GetCacheKey(ReleaseResource resource)
@@ -347,5 +431,6 @@ namespace Prowlarr.Api.V1.Search
         public string Status { get; set; }
         public int Completed { get; set; }
         public int Total { get; set; }
+        public HashSet<string> CompletedReleaseKeys { get; set; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     }
 }

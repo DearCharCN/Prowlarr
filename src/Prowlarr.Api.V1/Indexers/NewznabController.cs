@@ -391,12 +391,20 @@ namespace NzbDrone.Api.V1.Indexers
             }
 
             var pendingCount = releases.Count(x => x.MediaInfoStatus == "pending");
+            var completedReleaseKeys = new HashSet<string>(
+                releases
+                    .Where(x => x.MediaInfoStatus != "pending")
+                    .Select(GetMediaInfoProgressReleaseKey)
+                    .Where(x => x.IsNotNullOrWhiteSpace()),
+                StringComparer.OrdinalIgnoreCase);
+
             var progress = new SearchMediaInfoProgress
             {
                 Id = Guid.NewGuid().ToString("N"),
                 Status = pendingCount > 0 ? "pending" : "completed",
-                Completed = 0,
-                Total = pendingCount
+                Completed = releases.Count - pendingCount,
+                Total = releases.Count,
+                CompletedReleaseKeys = completedReleaseKeys
             };
 
             _mediaInfoProgressCache.Set(progress.Id, progress, TimeSpan.FromMinutes(30));
@@ -415,6 +423,13 @@ namespace NzbDrone.Api.V1.Indexers
         private static string GetCacheKey(int indexerId, string guid)
         {
             return string.Concat(indexerId, "_", guid);
+        }
+
+        private static string GetMediaInfoProgressReleaseKey(ReleaseInfo releaseInfo)
+        {
+            return releaseInfo == null || releaseInfo.Guid.IsNullOrWhiteSpace()
+                ? null
+                : GetCacheKey(releaseInfo.IndexerId, releaseInfo.Guid);
         }
     }
 }

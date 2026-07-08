@@ -38,5 +38,7 @@ namespace NzbDrone.Core.Indexers
     public interface IIndexerMediaInfoEnricher
     {
         ReleaseInfo EnrichReleaseMediaInfo(ReleaseInfo releaseInfo);
+        ReleaseInfo RequestReleaseMediaInfo(ReleaseInfo releaseInfo, string existingHandleId = null, string mediaInfoSearchId = null);
+        void CancelReleaseMediaInfo(string handleId);
     }
 }

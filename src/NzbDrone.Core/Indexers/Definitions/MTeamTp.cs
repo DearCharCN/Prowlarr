@@ -45,11 +45,13 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>, IIndexerMediaInfoEnr
 
     public const string UserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/87.0.4280.88 Safari/537.35";
     private readonly ICached<string> _mediaInfoCache;
+    private readonly IMTeamAdditionalDataScheduler _additionalDataScheduler;
 
-    public MTeamTp(IIndexerHttpClient httpClient, IEventAggregator eventAggregator, IIndexerStatusService indexerStatusService, IConfigService configService, ICacheManager cacheManager, Logger logger)
+    public MTeamTp(IIndexerHttpClient httpClient, IEventAggregator eventAggregator, IIndexerStatusService indexerStatusService, IConfigService configService, ICacheManager cacheManager, IMTeamAdditionalDataScheduler additionalDataScheduler, Logger logger)
         : base(httpClient, eventAggregator, indexerStatusService, configService, logger)
     {
         _mediaInfoCache = cacheManager.GetCache<string>(GetType(), "MediaInfo");
+        _additionalDataScheduler = additionalDataScheduler;
     }
 
     public override IIndexerRequestGenerator GetRequestGenerator()
@@ -109,6 +111,119 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>, IIndexerMediaInfoEnr
             return releaseInfo;
         }
 
+        return ApplyMediaInfo(releaseInfo, mediaInfo);
+    }
+
+    public ReleaseInfo RequestReleaseMediaInfo(ReleaseInfo releaseInfo, string existingHandleId = null, string mediaInfoSearchId = null)
+    {
+        if (releaseInfo == null)
+        {
+            return null;
+        }
+
+        if (releaseInfo.MediaInfoId.IsNullOrWhiteSpace() ||
+            !int.TryParse(releaseInfo.MediaInfoId, out var torrentId))
+        {
+            releaseInfo.MediaInfoStatus = "unavailable";
+            releaseInfo.MediaInfoHandleId = existingHandleId;
+            return releaseInfo;
+        }
+
+        if (TryApplyCachedMediaInfo(releaseInfo, torrentId))
+        {
+            _logger.Debug("M-Team additional-data scheduling skipped for torrent {0}; mediaInfo cache hit before task creation", torrentId);
+            releaseInfo.MediaInfoHandleId = existingHandleId;
+            return releaseInfo;
+        }
+
+        var releaseSnapshot = (ReleaseInfo)releaseInfo.Clone();
+        _logger.Debug("M-Team additional-data task requested for torrent {0}, release {1}, existing handle {2}, search {3}",
+            torrentId,
+            releaseInfo.Guid,
+            existingHandleId,
+            mediaInfoSearchId);
+
+        var schedulerResult = _additionalDataScheduler.Request(new MTeamAdditionalDataRequest
+        {
+            TaskKey = BuildAdditionalDataTaskKey(torrentId),
+            ExistingHandleId = existingHandleId,
+            SearchId = mediaInfoSearchId,
+            Queue = MTeamAdditionalDataQueueKind.AdditionalData,
+            Fetch = endpoint => FetchAdditionalData(releaseSnapshot, torrentId, endpoint)
+        });
+
+        releaseInfo.MediaInfoHandleId = schedulerResult.HandleId;
+        _logger.Debug("M-Team additional-data scheduler returned for torrent {0}: handle {1}, status {2}, has result {3}",
+            torrentId,
+            schedulerResult.HandleId,
+            schedulerResult.Status,
+            schedulerResult.ReleaseInfo != null);
+
+        if (schedulerResult.ReleaseInfo != null && schedulerResult.Status != "pending")
+        {
+            CopyMediaInfoResult(schedulerResult.ReleaseInfo, releaseInfo);
+            releaseInfo.MediaInfoHandleId = schedulerResult.HandleId;
+            return releaseInfo;
+        }
+
+        releaseInfo.MediaInfoStatus = schedulerResult.Status is "unavailable" or "failed" ? schedulerResult.Status : "pending";
+        return releaseInfo;
+    }
+
+    public void CancelReleaseMediaInfo(string handleId)
+    {
+        _additionalDataScheduler.Cancel(handleId);
+    }
+
+    private MTeamAdditionalDataFetchResult FetchAdditionalData(ReleaseInfo releaseInfo, int torrentId, MTeamAdditionalDataEndpoint endpoint)
+    {
+        bool retryable;
+        string mediaInfo;
+
+        if (endpoint == MTeamAdditionalDataEndpoint.Detail)
+        {
+            _logger.Debug("M-Team additional-data task for torrent {0} is using detail endpoint", torrentId);
+            mediaInfo = FetchDetailMediaInfo(torrentId, out retryable);
+        }
+        else
+        {
+            _logger.Debug("M-Team additional-data task for torrent {0} is using mediaInfo endpoint", torrentId);
+            mediaInfo = FetchMediaInfo(torrentId, out retryable, false);
+        }
+
+        if (mediaInfo.IsNullOrWhiteSpace())
+        {
+            if (retryable)
+            {
+                return MTeamAdditionalDataFetchResult.RateLimit();
+            }
+
+            releaseInfo.MediaInfoStatus = "unavailable";
+            return MTeamAdditionalDataFetchResult.Unavailable(releaseInfo);
+        }
+
+        ApplyMediaInfo(releaseInfo, mediaInfo);
+
+        return releaseInfo.MediaInfoStatus == "available"
+            ? MTeamAdditionalDataFetchResult.Available(releaseInfo)
+            : MTeamAdditionalDataFetchResult.Unavailable(releaseInfo);
+    }
+
+    private bool TryApplyCachedMediaInfo(ReleaseInfo releaseInfo, int torrentId)
+    {
+        var cachedMediaInfo = _mediaInfoCache.Find(GetMediaInfoCacheKey(torrentId));
+
+        if (cachedMediaInfo.IsNullOrWhiteSpace())
+        {
+            return false;
+        }
+
+        ApplyMediaInfo(releaseInfo, cachedMediaInfo);
+        return true;
+    }
+
+    private ReleaseInfo ApplyMediaInfo(ReleaseInfo releaseInfo, string mediaInfo)
+    {
         var torrent = new MTeamTpApiTorrent
         {
             Id = releaseInfo.MediaInfoId,
@@ -130,27 +245,52 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>, IIndexerMediaInfoEnr
         return releaseInfo;
     }
 
-    private string FetchMediaInfo(int torrentId, out bool retryable)
+    private static void CopyMediaInfoResult(ReleaseInfo source, ReleaseInfo target)
+    {
+        target.AudioInfo = source.AudioInfo;
+        target.Languages = source.Languages;
+        target.Subs = source.Subs;
+        target.MediaInfoStatus = source.MediaInfoStatus;
+    }
+
+    private string BuildAdditionalDataTaskKey(int torrentId)
+    {
+        return $"{Definition.Id}:{BuildApiUrl(Settings)}:{torrentId}";
+    }
+
+    private string GetMediaInfoCacheKey(int torrentId)
+    {
+        return $"{BuildApiUrl(Settings)}:{torrentId}";
+    }
+
+    private string FetchMediaInfo(int torrentId, out bool retryable, bool useHttpRateLimit = true)
     {
         retryable = false;
 
         var apiUrl = BuildApiUrl(Settings);
-        var cacheKey = $"{apiUrl}:{torrentId}";
+        var cacheKey = GetMediaInfoCacheKey(torrentId);
         var cachedMediaInfo = _mediaInfoCache.Find(cacheKey);
 
         if (cachedMediaInfo.IsNotNullOrWhiteSpace())
         {
+            _logger.Debug("M-Team mediaInfo cache hit for torrent {0}; skipping endpoint request", torrentId);
             return cachedMediaInfo;
         }
 
-        var request = new HttpRequestBuilder(apiUrl)
+        _logger.Debug("M-Team mediaInfo endpoint request starting for torrent {0}; local rate-limit wrapper enabled: {1}", torrentId, useHttpRateLimit);
+        var requestBuilder = new HttpRequestBuilder(apiUrl)
             .Resource("/api/torrent/mediaInfo")
             .AddQueryParam("id", torrentId)
             .SetHeader("x-api-key", Settings.ApiKey)
             .Accept(HttpAccept.Json)
-            .WithRateLimit(RateLimit.TotalSeconds)
-            .Post()
-            .Build();
+            .Post();
+
+        if (useHttpRateLimit)
+        {
+            requestBuilder.WithRateLimit(RateLimit.TotalSeconds);
+        }
+
+        var request = requestBuilder.Build();
 
         request.Headers.UserAgent = UserAgent;
 
@@ -189,13 +329,18 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>, IIndexerMediaInfoEnr
                 jsonResponse.Message.ToUpperInvariant() != "SUCCESS")
             {
                 _logger.Debug("M-Team mediaInfo request for torrent {0} failed with API message: {1}", torrentId, jsonResponse.Message);
-                retryable = IsMediaInfoRateLimitMessage(jsonResponse.Message);
+                retryable = IsMTeamRateLimitMessage(jsonResponse.Message) || jsonResponse.Data.IsNullOrWhiteSpace();
                 return null;
             }
 
             if (jsonResponse?.Data.IsNotNullOrWhiteSpace() == true)
             {
                 _mediaInfoCache.Set(cacheKey, jsonResponse.Data, TimeSpan.FromDays(7));
+                _logger.Debug("M-Team mediaInfo endpoint request completed for torrent {0}; response has mediaInfo data and was cached", torrentId);
+            }
+            else
+            {
+                _logger.Debug("M-Team mediaInfo endpoint request completed for torrent {0}; response had no mediaInfo data", torrentId);
             }
 
             return jsonResponse?.Data;
@@ -219,8 +364,115 @@ public class MTeamTp : TorrentIndexerBase<MTeamTpSettings>, IIndexerMediaInfoEnr
         }
     }
 
-    private static bool IsMediaInfoRateLimitMessage(string message)
+    private string FetchDetailMediaInfo(int torrentId, out bool retryable)
     {
+        retryable = false;
+
+        var cacheKey = GetMediaInfoCacheKey(torrentId);
+        var cachedMediaInfo = _mediaInfoCache.Find(cacheKey);
+
+        if (cachedMediaInfo.IsNotNullOrWhiteSpace())
+        {
+            _logger.Debug("M-Team detail mediaInfo cache hit for torrent {0}; skipping endpoint request", torrentId);
+            return cachedMediaInfo;
+        }
+
+        _logger.Debug("M-Team detail endpoint request starting for torrent {0}", torrentId);
+        var request = new HttpRequestBuilder(BuildApiUrl(Settings))
+            .Resource("/api/torrent/detail")
+            .AddQueryParam("id", torrentId)
+            .SetHeader("x-api-key", Settings.ApiKey)
+            .Accept(HttpAccept.Json)
+            .Post()
+            .Build();
+
+        request.Headers.UserAgent = UserAgent;
+
+        var detailIndexerRequest = new IndexerRequest(request);
+
+        try
+        {
+            var detailResponse = new IndexerResponse(detailIndexerRequest, _httpClient.ExecuteProxied(detailIndexerRequest.HttpRequest, Definition));
+
+            if (detailResponse.HttpResponse.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                _logger.Warn("M-Team detail request for torrent {0} was rate limited.", torrentId);
+                retryable = true;
+                return null;
+            }
+
+            if (detailResponse.HttpResponse.HasHttpError)
+            {
+                _logger.Debug("M-Team detail request for torrent {0} failed with status {1}", torrentId, detailResponse.HttpResponse.StatusCode);
+                return null;
+            }
+
+            if (detailResponse.HttpResponse.Headers.ContentType?.Contains(HttpAccept.Json.Value) != true)
+            {
+                _logger.Debug("M-Team detail request for torrent {0} returned unexpected content type {1}", torrentId, detailResponse.HttpResponse.Headers.ContentType);
+                return null;
+            }
+
+            if (!STJson.TryDeserialize<MTeamTpApiDetailResponse>(detailResponse.Content, out var jsonResponse))
+            {
+                _logger.Debug("M-Team detail request for torrent {0} returned invalid JSON", torrentId);
+                return null;
+            }
+
+            if (jsonResponse?.Message.IsNotNullOrWhiteSpace() == true &&
+                jsonResponse.Message.ToUpperInvariant() != "SUCCESS")
+            {
+                _logger.Debug("M-Team detail request for torrent {0} failed with API message: {1}", torrentId, jsonResponse.Message);
+                retryable = IsMTeamRateLimitMessage(jsonResponse.Message) || jsonResponse.Data?.MediaInfo.IsNullOrWhiteSpace() == true;
+                return null;
+            }
+
+            if (jsonResponse?.Data?.MediaInfo.IsNotNullOrWhiteSpace() == true)
+            {
+                _mediaInfoCache.Set(cacheKey, jsonResponse.Data.MediaInfo, TimeSpan.FromDays(7));
+                _logger.Debug("M-Team detail endpoint request completed for torrent {0}; response has mediaInfo data and was cached", torrentId);
+            }
+            else
+            {
+                _logger.Debug("M-Team detail endpoint request completed for torrent {0}; response had no mediaInfo data", torrentId);
+            }
+
+            return jsonResponse?.Data?.MediaInfo;
+        }
+        catch (HttpException ex)
+        {
+            if (ex.Response?.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                _logger.Warn("M-Team detail request for torrent {0} was rate limited.", torrentId);
+                retryable = true;
+                return null;
+            }
+
+            _logger.Debug(ex, "M-Team detail request for torrent {0} failed", torrentId);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug(ex, "M-Team detail request for torrent {0} failed", torrentId);
+            return null;
+        }
+    }
+
+    private static bool IsMTeamRateLimitMessage(string message)
+    {
+        if (message.IsNullOrWhiteSpace())
+        {
+            return false;
+        }
+
+        if (message.Contains("\u983B\u7E41", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("\u9891\u7E41", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("\u904E\u65BC", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("\u8FC7\u4E8E", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
         return message.Contains("頻繁", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("频繁", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("frequent", StringComparison.OrdinalIgnoreCase) ||
@@ -1388,5 +1640,11 @@ internal class MTeamTpApiDownloadTokenResponse
 internal class MTeamTpApiMediaInfoResponse
 {
     public string Data { get; set; }
+    public string Message { get; set; }
+}
+
+internal class MTeamTpApiDetailResponse
+{
+    public MTeamTpApiTorrent Data { get; set; }
     public string Message { get; set; }
 }

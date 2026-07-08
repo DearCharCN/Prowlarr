@@ -38,6 +38,7 @@ namespace Prowlarr.Api.V1.Search
         public ICollection<string> Subs { get; set; }
         public ICollection<ReleaseAudioInfo> AudioInfo { get; set; }
         public string MediaInfoStatus { get; set; }
+        public string MediaInfoHandleId { get; set; }
         public string MediaInfoSearchId { get; set; }
         public string MediaInfoProgressStatus { get; set; }
         public int MediaInfoProgressCompleted { get; set; }
@@ -107,6 +108,7 @@ namespace Prowlarr.Api.V1.Search
                 Subs = releaseInfo.Subs,
                 AudioInfo = releaseInfo.AudioInfo,
                 MediaInfoStatus = releaseInfo.MediaInfoStatus,
+                MediaInfoHandleId = releaseInfo.MediaInfoHandleId,
                 MediaInfoSearchId = releaseInfo.MediaInfoSearchId,
                 MediaInfoProgressStatus = releaseInfo.MediaInfoProgressStatus,
                 MediaInfoProgressCompleted = releaseInfo.MediaInfoProgressCompleted,
@@ -157,6 +159,7 @@ namespace Prowlarr.Api.V1.Search
             model.Subs = resource.Subs ?? new List<string>();
             model.AudioInfo = resource.AudioInfo ?? new List<ReleaseAudioInfo>();
             model.MediaInfoStatus = resource.MediaInfoStatus;
+            model.MediaInfoHandleId = resource.MediaInfoHandleId;
             model.MediaInfoSearchId = resource.MediaInfoSearchId;
             model.MediaInfoProgressStatus = resource.MediaInfoProgressStatus;
             model.MediaInfoProgressCompleted = resource.MediaInfoProgressCompleted;
@@ -174,9 +177,15 @@ namespace Prowlarr.Api.V1.Search
         public ICollection<string> Subs { get; set; }
         public ICollection<ReleaseAudioInfo> AudioInfo { get; set; }
         public string MediaInfoStatus { get; set; }
+        public string MediaInfoHandleId { get; set; }
         public string MediaInfoSearchId { get; set; }
         public string MediaInfoProgressStatus { get; set; }
         public int MediaInfoProgressCompleted { get; set; }
         public int MediaInfoProgressTotal { get; set; }
+    }
+
+    public class ReleaseMediaInfoCancelResource
+    {
+        public string MediaInfoHandleId { get; set; }
     }
 }

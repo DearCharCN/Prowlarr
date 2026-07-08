@@ -21,12 +21,18 @@ export const section = 'releases';
 
 let abortCurrentRequest = null;
 let mediaInfoAbortRequests = [];
+let mediaInfoActiveHandles = [];
 let mediaInfoSearchId = 0;
 
-const mediaInfoConcurrency = 1;
-const mediaInfoRetryDelay = 15000;
-const mediaInfoMaxRetries = 3;
+const mediaInfoWindowSize = 4;
+const mediaInfoRetryDelay = 5000;
 const mediaInfoSortKeys = ['languages', 'subs'];
+
+function logMediaInfoDebug(message, data = {}) {
+  if (typeof console !== 'undefined' && console.info) {
+    console.info('[Prowlarr MediaInfo]', message, data);
+  }
+}
 
 //
 // State
@@ -388,26 +394,63 @@ function getMediaInfoSummary(item, sortKey) {
   return getListSummary(item.subs);
 }
 
-function getMediaInfoSortValue(item, sortKey, sortDirection) {
-  const sortValue = item.mediaInfoSortValues?.[sortKey];
-  const normalized = sortValue?.trim().toLocaleLowerCase();
-  const hasValueGroup = sortDirection === sortDirections.DESCENDING ? '1' : '0';
-  const emptyGroup = sortDirection === sortDirections.DESCENDING ? '0' : '1';
+function getMediaInfoSortState(item, sortKey) {
+  const snapshot = item.mediaInfoSortValues?.[sortKey];
 
-  if (!normalized) {
-    return `${emptyGroup}|`;
+  if (snapshot && typeof snapshot === 'object') {
+    return snapshot;
   }
 
-  return `${hasValueGroup}|${normalized}`;
+  const summary = snapshot == null ? getMediaInfoSummary(item, sortKey) : snapshot;
+
+  return {
+    summary,
+    status: getMediaInfoSortStatus(item, summary)
+  };
+}
+
+function getMediaInfoSortStatus(item, summary) {
+  const normalized = summary?.trim();
+
+  if (normalized) {
+    return 'value';
+  }
+
+  if (item.mediaInfoStatus === 'pending') {
+    return 'pending';
+  }
+
+  return 'empty';
+}
+
+function getMediaInfoSortGroup(status, sortDirection) {
+  const groups = sortDirection === sortDirections.DESCENDING ?
+    { value: '2', empty: '1', pending: '0' } :
+    { value: '0', empty: '1', pending: '2' };
+
+  return groups[status] || groups.empty;
+}
+
+function getMediaInfoSortValue(item, sortKey, sortDirection) {
+  const sortState = getMediaInfoSortState(item, sortKey);
+  const normalized = sortState.summary?.trim().toLocaleLowerCase();
+  const group = getMediaInfoSortGroup(sortState.status, sortDirection);
+
+  return `${group}|${normalized || ''}`;
 }
 
 function snapshotMediaInfoSortValues(items, sortKey) {
   return items.map((item) => {
+    const summary = getMediaInfoSummary(item, sortKey);
+
     return {
       ...item,
       mediaInfoSortValues: {
         ...item.mediaInfoSortValues,
-        [sortKey]: getMediaInfoSummary(item, sortKey)
+        [sortKey]: {
+          summary,
+          status: getMediaInfoSortStatus(item, summary)
+        }
       }
     };
   });
@@ -450,12 +493,24 @@ function getMediaInfoProgress(releases = []) {
   const pendingCount = releases.filter((release) => {
     return release.mediaInfoStatus === 'pending';
   }).length;
+  const hasMediaInfoState = releases.some((release) => {
+    return release.mediaInfoStatus || release.mediaInfoProgressStatus;
+  });
+
+  if (!hasMediaInfoState) {
+    return {
+      isMediaInfoFetching: false,
+      isMediaInfoComplete: false,
+      mediaInfoTotal: 0,
+      mediaInfoCompleted: 0
+    };
+  }
 
   return {
     isMediaInfoFetching: pendingCount > 0,
     isMediaInfoComplete: pendingCount === 0,
-    mediaInfoTotal: pendingCount,
-    mediaInfoCompleted: 0
+    mediaInfoTotal: releases.length,
+    mediaInfoCompleted: releases.length - pendingCount
   };
 }
 
@@ -498,14 +553,55 @@ function normalizeMediaInfoColumns(state) {
 
 function abortMediaInfoRequests() {
   mediaInfoSearchId++;
+  logMediaInfoDebug('Cancelling active mediaInfo polling', {
+    searchId: mediaInfoSearchId,
+    activeHandles: mediaInfoActiveHandles.length,
+    inflightRequests: mediaInfoAbortRequests.length
+  });
+
   mediaInfoAbortRequests.forEach((abortRequest) => abortRequest());
   mediaInfoAbortRequests = [];
+
+  mediaInfoActiveHandles.forEach((handleId) => {
+    logMediaInfoDebug('Sending cancel for active handle', { handleId });
+    createAjaxRequest({
+      url: '/search/mediaInfo/cancel',
+      method: 'POST',
+      contentType: 'application/json',
+      data: JSON.stringify({ mediaInfoHandleId: handleId })
+    });
+  });
+
+  mediaInfoActiveHandles = [];
 }
 
 function removeMediaInfoAbortRequest(abortRequest) {
   mediaInfoAbortRequests = mediaInfoAbortRequests.filter((request) => {
     return request !== abortRequest;
   });
+}
+
+function addMediaInfoActiveHandle(handleId) {
+  if (handleId && !mediaInfoActiveHandles.includes(handleId)) {
+    mediaInfoActiveHandles.push(handleId);
+    logMediaInfoDebug('Tracking active handle', {
+      handleId,
+      activeHandles: mediaInfoActiveHandles.length
+    });
+  }
+}
+
+function removeMediaInfoActiveHandle(handleId) {
+  mediaInfoActiveHandles = mediaInfoActiveHandles.filter((activeHandleId) => {
+    return activeHandleId !== handleId;
+  });
+
+  if (handleId) {
+    logMediaInfoDebug('Stopped tracking active handle', {
+      handleId,
+      activeHandles: mediaInfoActiveHandles.length
+    });
+  }
 }
 
 function fetchReleaseMediaInfo(releases, dispatch, getState) {
@@ -523,91 +619,161 @@ function fetchReleaseMediaInfo(releases, dispatch, getState) {
   }
 
   const searchId = mediaInfoSearchId;
-  const queue = [...pendingReleases];
-  const retryCounts = {};
-  let activeRequests = 0;
+  const queue = pendingReleases.map((release) => {
+    return {
+      guid: release.guid,
+      indexerId: release.indexerId,
+      mediaInfoHandleId: release.mediaInfoHandleId,
+      mediaInfoSearchId: release.mediaInfoSearchId
+    };
+  });
+  const activeItems = [];
+  logMediaInfoDebug('Starting windowed mediaInfo polling', {
+    searchId,
+    pending: queue.length,
+    windowSize: mediaInfoWindowSize
+  });
+
+  function removeActiveItem(item) {
+    const index = activeItems.indexOf(item);
+
+    if (index >= 0) {
+      activeItems.splice(index, 1);
+    }
+  }
 
   function startNext() {
     if (searchId !== mediaInfoSearchId) {
       return;
     }
 
-    while (activeRequests < mediaInfoConcurrency && queue.length) {
-      const {
-        guid,
-        indexerId,
-        mediaInfoSearchId: releaseMediaInfoSearchId
-      } = queue.shift();
-
-      activeRequests++;
-
-      const {
-        request,
-        abortRequest
-      } = createAjaxRequest({
-        url: '/search/mediaInfo',
-        method: 'POST',
-        contentType: 'application/json',
-        data: JSON.stringify({ guid, indexerId, mediaInfoSearchId: releaseMediaInfoSearchId })
+    while (activeItems.length < mediaInfoWindowSize && queue.length) {
+      const item = queue.shift();
+      activeItems.push(item);
+      logMediaInfoDebug('Activating queued mediaInfo row', {
+        searchId,
+        guid: item.guid,
+        indexerId: item.indexerId,
+        existingHandle: item.mediaInfoHandleId,
+        active: activeItems.length,
+        queued: queue.length
       });
+      pollItem(item);
+    }
+  }
 
-      mediaInfoAbortRequests.push(abortRequest);
+  function pollItem(item) {
+    if (searchId !== mediaInfoSearchId) {
+      return;
+    }
 
-      request.done((data) => {
-        if (searchId === mediaInfoSearchId) {
-          const releaseState = getSectionState(getState(), section);
-          const updatedReleases = mergeReleaseMediaInfo(releaseState.items, data);
+    const {
+      guid,
+      indexerId,
+      mediaInfoHandleId,
+      mediaInfoSearchId: releaseMediaInfoSearchId
+    } = item;
+    logMediaInfoDebug('Requesting/renewing mediaInfo task', {
+      searchId,
+      guid,
+      indexerId,
+      existingHandle: mediaInfoHandleId,
+      releaseMediaInfoSearchId
+    });
 
-          dispatch(batchActions([
-            update({ section, data: updatedReleases }),
-            set({
-              section,
-              ...getMediaInfoProgress(updatedReleases)
-            })
-          ]));
+    const {
+      request,
+      abortRequest
+    } = createAjaxRequest({
+      url: '/search/mediaInfo',
+      method: 'POST',
+      contentType: 'application/json',
+      data: JSON.stringify({ guid, indexerId, mediaInfoHandleId, mediaInfoSearchId: releaseMediaInfoSearchId })
+    });
 
-          if (data.mediaInfoStatus === 'pending') {
-            const retries = retryCounts[guid] || 0;
+    mediaInfoAbortRequests.push(abortRequest);
 
-            if (retries < mediaInfoMaxRetries) {
-              retryCounts[guid] = retries + 1;
-
-              setTimeout(() => {
-                if (searchId === mediaInfoSearchId) {
-                  queue.push({ guid, indexerId, mediaInfoSearchId: releaseMediaInfoSearchId });
-                  startNext();
-                }
-              }, mediaInfoRetryDelay);
-            }
-          }
+    request.done((data) => {
+      if (searchId === mediaInfoSearchId) {
+        if (data.mediaInfoHandleId) {
+          item.mediaInfoHandleId = data.mediaInfoHandleId;
+          addMediaInfoActiveHandle(data.mediaInfoHandleId);
         }
-      });
 
-      request.fail((xhr) => {
-        if (searchId === mediaInfoSearchId && !xhr.aborted) {
-          const releaseState = getSectionState(getState(), section);
-          const updatedReleases = mergeReleaseMediaInfo(releaseState.items, {
+        logMediaInfoDebug('mediaInfo response received', {
+          searchId,
+          guid,
+          indexerId,
+          status: data.mediaInfoStatus,
+          handleId: data.mediaInfoHandleId,
+          progress: `${data.mediaInfoProgressCompleted}/${data.mediaInfoProgressTotal}`,
+          progressStatus: data.mediaInfoProgressStatus
+        });
+
+        const releaseState = getSectionState(getState(), section);
+        const updatedReleases = mergeReleaseMediaInfo(releaseState.items, data);
+
+        dispatch(batchActions([
+          update({ section, data: updatedReleases }),
+          set({
+            section,
+            ...getMediaInfoProgress(updatedReleases)
+          })
+        ]));
+
+        if (data.mediaInfoStatus === 'pending') {
+          logMediaInfoDebug('mediaInfo still pending; scheduling next poll', {
+            searchId,
             guid,
-            mediaInfoStatus: 'failed'
+            handleId: item.mediaInfoHandleId,
+            retryDelay: mediaInfoRetryDelay
           });
 
-          dispatch(batchActions([
-            update({ section, data: updatedReleases }),
-            set({
-              section,
-              ...getMediaInfoProgress(updatedReleases)
-            })
-          ]));
+          setTimeout(() => {
+            pollItem(item);
+          }, mediaInfoRetryDelay);
+        } else {
+          removeMediaInfoActiveHandle(item.mediaInfoHandleId);
+          removeActiveItem(item);
+          startNext();
         }
-      });
+      }
+    });
 
-      request.always(() => {
-        activeRequests--;
-        removeMediaInfoAbortRequest(abortRequest);
+    request.fail((xhr) => {
+      if (searchId === mediaInfoSearchId && !xhr.aborted) {
+        logMediaInfoDebug('mediaInfo request failed', {
+          searchId,
+          guid,
+          indexerId,
+          handleId: item.mediaInfoHandleId,
+          status: xhr.status
+        });
+
+        removeMediaInfoActiveHandle(item.mediaInfoHandleId);
+        removeActiveItem(item);
+
+        const releaseState = getSectionState(getState(), section);
+        const updatedReleases = mergeReleaseMediaInfo(releaseState.items, {
+          guid,
+          mediaInfoStatus: 'failed'
+        });
+
+        dispatch(batchActions([
+          update({ section, data: updatedReleases }),
+          set({
+            section,
+            ...getMediaInfoProgress(updatedReleases)
+          })
+        ]));
 
         startNext();
-      });
-    }
+      }
+    });
+
+    request.always(() => {
+      removeMediaInfoAbortRequest(abortRequest);
+    });
   }
 
   startNext();

@@ -908,14 +908,15 @@ public class MTeamTpParser : IParseIndexerResponse
         {
             var properties = section;
             var language = GetFirstValue(properties, "Language");
-            var codec = GetFirstValue(properties, "Commercial name", "Format", "Codec ID");
+            var codec = GetMediaInfoAudioCodec(properties);
             var profile = GetFirstValue(properties, "Format profile", "Format settings", "Title");
-            var channels = GetFirstValue(properties, "Channel(s)", "Channel layout");
+            var channelLayout = GetFirstValue(properties, "Channel layout");
+            var channels = GetFirstValue(properties, "Channel(s)");
 
             AddAudioInfo(audioInfo, new ReleaseAudioInfo
             {
                 Language = NormalizeMediaLanguage(language),
-                Specification = FormatAudioSpecification(codec, channels, profile)
+                Specification = FormatAudioSpecification(codec, channelLayout, channels, profile)
             });
         }
     }
@@ -1084,9 +1085,31 @@ public class MTeamTpParser : IParseIndexerResponse
         return null;
     }
 
+    private static string GetMediaInfoAudioCodec(IReadOnlyDictionary<string, string> properties)
+    {
+        var format = GetFirstValue(properties, "Format");
+        var commercialName = GetFirstValue(properties, "Commercial name");
+
+        if (format.IsNotNullOrWhiteSpace() && format.StartsWithIgnoreCase("DTS-UHD"))
+        {
+            return JoinMediaPartsWithSeparator(" / ", format, commercialName);
+        }
+
+        if (format.IsNotNullOrWhiteSpace() && format.StartsWithIgnoreCase("AV3A"))
+        {
+            return JoinMediaPartsWithSeparator(" / ", commercialName, format);
+        }
+
+        return GetFirstValue(properties, "Commercial name", "Format", "Codec ID");
+    }
+
     private static string FormatAudioSpecification(string codec, string channelSource, params string[] detailSources)
     {
-        return JoinMediaParts(NormalizeAudioCodec(codec), ExtractObjectAudio(codec, channelSource, detailSources), ExtractAudioChannels(channelSource));
+        var channelSources = new[] { channelSource }
+            .Concat(detailSources ?? Enumerable.Empty<string>())
+            .ToArray();
+
+        return JoinMediaParts(NormalizeAudioCodec(codec), ExtractObjectAudio(codec, channelSource, detailSources), ExtractAudioChannels(channelSources));
     }
 
     private static string NormalizeAudioCodec(string codec)
@@ -1097,6 +1120,17 @@ public class MTeamTpParser : IParseIndexerResponse
         }
 
         var normalized = codec.Trim();
+
+        if (normalized.Contains("DTS-UHD", StringComparison.OrdinalIgnoreCase))
+        {
+            return normalized;
+        }
+
+        if (normalized.Contains("DTS:X", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("DTS-X", StringComparison.OrdinalIgnoreCase))
+        {
+            return normalized.Replace("DTS-X", "DTS:X", StringComparison.OrdinalIgnoreCase);
+        }
 
         if (normalized.Contains("DTS-HD Master", StringComparison.OrdinalIgnoreCase) ||
             normalized.Equals("DTS XLL", StringComparison.OrdinalIgnoreCase))
@@ -1130,35 +1164,53 @@ public class MTeamTpParser : IParseIndexerResponse
         return normalized;
     }
 
-    private static string ExtractAudioChannels(string value)
+    private static string ExtractAudioChannels(params string[] values)
     {
-        if (value.IsNullOrWhiteSpace())
+        if (values == null)
         {
             return null;
         }
 
-        var channelMatch = Regex.Match(value, @"(?<!\d)(?<channels>\d(?:\.\d))(?!\d)", RegexOptions.Compiled);
-
-        if (channelMatch.Success)
+        foreach (var value in values)
         {
-            return channelMatch.Groups["channels"].Value;
+            if (value.IsNullOrWhiteSpace())
+            {
+                continue;
+            }
+
+            var channelMatch = Regex.Match(value, @"(?<!\d)(?<channels>\d(?:\.\d){1,2})(?!\d)", RegexOptions.Compiled);
+
+            if (channelMatch.Success)
+            {
+                return channelMatch.Groups["channels"].Value;
+            }
         }
 
-        channelMatch = Regex.Match(value, @"(?<channels>\d+)\s+channels?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-        if (!channelMatch.Success || !int.TryParse(channelMatch.Groups["channels"].Value, out var channels))
+        foreach (var value in values)
         {
-            return null;
+            if (value.IsNullOrWhiteSpace())
+            {
+                continue;
+            }
+
+            var channelMatch = Regex.Match(value, @"(?<channels>\d+)\s+channels?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+            if (!channelMatch.Success || !int.TryParse(channelMatch.Groups["channels"].Value, out var channels))
+            {
+                continue;
+            }
+
+            return channels switch
+            {
+                1 => "1.0",
+                2 => "2.0",
+                6 => "5.1",
+                8 => "7.1",
+                _ => $"{channels}ch"
+            };
         }
 
-        return channels switch
-        {
-            1 => "1.0",
-            2 => "2.0",
-            6 => "5.1",
-            8 => "7.1",
-            _ => $"{channels}ch"
-        };
+        return null;
     }
 
     private static string ExtractObjectAudio(string codec, string channelSource, params string[] detailSources)
@@ -1483,6 +1535,14 @@ public class MTeamTpParser : IParseIndexerResponse
     private static string JoinMediaParts(params string[] parts)
     {
         return string.Join(" ", parts
+            .Where(x => x.IsNotNullOrWhiteSpace())
+            .Select(x => x.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase));
+    }
+
+    private static string JoinMediaPartsWithSeparator(string separator, params string[] parts)
+    {
+        return string.Join(separator, parts
             .Where(x => x.IsNotNullOrWhiteSpace())
             .Select(x => x.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase));

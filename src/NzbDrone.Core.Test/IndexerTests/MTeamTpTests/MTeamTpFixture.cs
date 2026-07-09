@@ -202,6 +202,56 @@ namespace NzbDrone.Core.Test.IndexerTests.MTeamTpTests
         }
 
         [Test]
+        public async Task should_preserve_dts_uhd_audio_vivid_and_height_channel_layouts()
+        {
+            const string response = """
+                                    {
+                                      "message": "SUCCESS",
+                                      "data": {
+                                        "data": [
+                                          {
+                                            "id": "12345",
+                                            "name": "Youth 2017 2160p HQ WEB-DL H.265 10bit HDR10 DTS-X5.1.4 5Audios-QHstudIo",
+                                            "smallDescr": "Test release",
+                                            "category": "421",
+                                            "numfiles": "1",
+                                            "size": "123456789",
+                                            "status": {
+                                              "createdDate": "2026-07-03 12:30:00",
+                                              "discount": "FREE",
+                                              "timesCompleted": "9",
+                                              "seeders": "7",
+                                              "leechers": "2"
+                                            },
+                                            "mediainfo": "General\r\n\r\nAudio #1\r\nFormat                                   : DTS-UHD\r\nCommercial name                          : DTS:X P2\r\nFormat profile                           : 2\r\nFormat settings                          : Channel Mask Based Representation\r\nCodec ID                                 : dtsx\r\nChannel(s)                               : 10 channels\r\nChannel layout                           : 5.1.4\r\nTitle                                    : DTS-X 5.1.4, Mandarin\r\nLanguage                                 : Chinese\r\n\r\nAudio #2\r\nFormat                                   : AV3A LC NN\r\nFormat/Info                              : Audio Vivid\r\nCommercial name                          : Audio Vivid\r\nFormat profile                           : Base\r\nFormat settings                          : Channel-based\r\nCodec ID                                 : av3a-AV3A\r\nChannel(s)                               : 10 channels\r\nChannel layout                           : 5.1.4\r\nTitle                                    : Audio Vivid, AV3A5.1.4, Mandarin\r\nLanguage                                 : Chinese\r\n\r\nAudio #3\r\nFormat                                   : E-AC-3 JOC\r\nFormat/Info                              : Enhanced AC-3 with Joint Object Coding\r\nCommercial name                          : Dolby Digital Plus with Dolby Atmos\r\nChannel(s)                               : 6 channels\r\nChannel layout                           : L R C LFE Ls Rs\r\nTitle                                    : DDP5.1.Atmos, Mandarin\r\nLanguage                                 : Chinese\r\n\r\nAudio #4\r\nFormat                                   : DTS\r\nFormat/Info                              : Digital Theater Systems\r\nChannel(s)                               : 6 channels\r\nChannel layout                           : C L R Ls Rs LFE\r\nTitle                                    : DTS5.1, Mandarin\r\nLanguage                                 : Chinese\r\n\r\nAudio #5\r\nFormat                                   : AAC LC\r\nFormat/Info                              : Advanced Audio Codec Low Complexity\r\nChannel(s)                               : 2 channels\r\nChannel layout                           : L R\r\nTitle                                    : AAC2.0, Mandarin\r\nLanguage                                 : Chinese\r\n"
+                                          }
+                                        ]
+                                      }
+                                    }
+                                    """;
+
+            Mocker.GetMock<IIndexerHttpClient>()
+                .Setup(o => o.ExecuteProxiedAsync(It.Is<HttpRequest>(v => v.Method == HttpMethod.Post), Subject.Definition))
+                .Returns<HttpRequest, IndexerDefinition>((r, d) => Task.FromResult(new HttpResponse(r, new HttpHeader { { "Content-Type", "application/json" } }, new CookieCollection(), response)));
+
+            var releases = (await Subject.Fetch(new MovieSearchCriteria { Categories = new[] { 2000 } })).Releases;
+
+            releases.Should().HaveCount(1);
+            releases[0].Should().BeOfType<TorrentInfo>();
+
+            var torrentInfo = releases[0] as TorrentInfo;
+
+            torrentInfo.AudioInfo.Should().BeEquivalentTo(new[]
+            {
+                new ReleaseAudioInfo { Language = "Chinese", Specification = "DTS-UHD / DTS:X P2 5.1.4" },
+                new ReleaseAudioInfo { Language = "Chinese", Specification = "Audio Vivid / AV3A LC NN 5.1.4" },
+                new ReleaseAudioInfo { Language = "Chinese", Specification = "DDP Atmos 5.1" },
+                new ReleaseAudioInfo { Language = "Chinese", Specification = "DTS 5.1" },
+                new ReleaseAudioInfo { Language = "Chinese", Specification = "AAC LC 2.0" }
+            });
+        }
+
+        [Test]
         public async Task should_parse_bdinfo_audio_and_subtitle_tables()
         {
             const string response = """
